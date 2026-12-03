@@ -116,6 +116,14 @@ data class Model(
     fun formatValue(tone: Tone? = null): String? = format ?: platform ?: tone?.formatValue()
 }
 
+/** The tone lists of the TONE3000 screen; [path] is the /tones/{path} list, null for search. */
+enum class ToneTab(val label: String, val path: String?) {
+    SEARCH("Search", null),
+    FAVORITES("Favorites", "favorited"),
+    DOWNLOADED("Downloaded", "downloaded"),
+    CREATED("Created", "created")
+}
+
 enum class Platform(val value: String, val displayName: String) {
     NAM("nam", "NAM"),
     IR("ir", "IR"),

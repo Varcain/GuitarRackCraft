@@ -257,6 +257,39 @@ class Tone3000Api(private val tokenManager: TokenManager) {
         }
     }
 
+    /**
+     * The user's own lists: GET /tones/favorited, /tones/downloaded or
+     * /tones/created. They filter by one gear and a title substring only.
+     */
+    @Throws(ApiException::class, IOException::class)
+    fun getLibrary(
+        list: String,
+        page: Int,
+        pageSize: Int,
+        gear: String? = null,
+        query: String = ""
+    ): PaginatedResponse<List<Tone>> {
+        val url = baseUrl.toHttpUrlOrNull()!!.newBuilder()
+            .addPathSegment("tones")
+            .addPathSegment(list)
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("page_size", pageSize.toString())
+            .apply {
+                if (!gear.isNullOrEmpty()) addQueryParameter("gear", gear)
+                if (query.isNotBlank()) addQueryParameter("query", query)
+            }
+            .build()
+        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            val responseBody = response.body?.string()
+            if (!response.isSuccessful) {
+                Log.e(tag, "getLibrary($list) failed: ${response.code} - $responseBody")
+                throw ApiException(response.code, responseBody)
+            }
+            val type = object : TypeToken<PaginatedResponse<List<Tone>>>() {}.type
+            return gson.fromJson(responseBody, type)
+        }
+    }
+
     /** The most used tags (GET /tags, ordered by tone count). */
     @Throws(ApiException::class, IOException::class)
     fun getPopularTags(pageSize: Int = 25): List<PublicTag> {

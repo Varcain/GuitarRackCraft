@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -86,6 +87,8 @@ fun Tone3000Screen(
     val formatLocked by viewModel.formatLocked.collectAsState()
     val popularTags by viewModel.popularTags.collectAsState()
     val selectedSort by viewModel.selectedSort.collectAsState()
+    val tab by viewModel.tab.collectAsState()
+    val isSearchTab = tab == ToneTab.SEARCH
     val modelsForTone by viewModel.modelsForTone.collectAsState()
     val downloadedIds by viewModel.downloadedModelIds.collectAsState()
     val hasSourcePlugin = sourcePluginIndex >= 0
@@ -116,10 +119,12 @@ fun Tone3000Screen(
 
     var searchQuery by remember { mutableStateOf("") }
 
-    // A locked format and the default A2 are not choices the user made.
+    // A locked format and the default A2 are not choices the user made; the
+    // user's own lists only filter by gear and format.
     val activeFilterCount = listOfNotNull(
         selectedGear,
-        selectedPlatform.takeUnless { formatLocked },
+        selectedPlatform.takeUnless { formatLocked }
+    ).size + if (!isSearchTab) 0 else listOfNotNull(
         selectedArchitecture.takeUnless { it == Architecture.A2 },
         true.takeIf { calibratedOnly },
         true.takeIf { verifiedOnly }
@@ -194,7 +199,7 @@ fun Tone3000Screen(
                         viewModel.onQueryChanged(it)
                     },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search tones...") },
+                    placeholder = { Text(if (isSearchTab) "Search tones..." else "Filter by title...") },
                     leadingIcon = {
                         Icon(
                             Icons.Default.Search,
@@ -234,8 +239,8 @@ fun Tone3000Screen(
                     }
                 }
 
-                // Sort button
-                Box {
+                // Sort button; the user's own lists have a fixed order
+                if (isSearchTab) Box {
                     IconButton(onClick = { showSortMenu = true }) {
                         Icon(
                             Icons.Default.Sort,
@@ -270,6 +275,31 @@ fun Tone3000Screen(
                                 }
                             )
                         }
+                    }
+                }
+            }
+
+            TabRow(
+                selectedTabIndex = tab.ordinal,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                ToneTab.values().forEach { t ->
+                    // Not Tab(text = ...): its 16dp side padding clips
+                    // "Downloaded" on a phone.
+                    Tab(
+                        selected = tab == t,
+                        onClick = { viewModel.selectTab(t) },
+                        selectedContentColor = MaterialTheme.colorScheme.primary,
+                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(
+                            text = t.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
                 }
             }
@@ -348,7 +378,17 @@ fun Tone3000Screen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(32.dp)
                     ) {
-                        Text("No tones found", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = when {
+                                activeFilterCount > 0 || searchQuery.isNotBlank() -> "No tones found"
+                                tab == ToneTab.FAVORITES -> "No favorites yet. Tap the heart on a tone to add it here."
+                                tab == ToneTab.DOWNLOADED -> "Tones you download from TONE3000 show up here."
+                                tab == ToneTab.CREATED -> "Tones you publish on TONE3000 show up here."
+                                else -> "No tones found"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center
+                        )
                         if (activeFilterCount > 0) {
                             FilledTonalButton(onClick = { viewModel.clearFilters() }) {
                                 Text("Clear filters")
@@ -477,7 +517,7 @@ fun Tone3000Screen(
                     }
                 }
 
-                if (selectedPlatform == null || selectedPlatform == Platform.NAM) {
+                if (isSearchTab && (selectedPlatform == null || selectedPlatform == Platform.NAM)) {
                     FilterSection(title = "NAM architecture") {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -511,7 +551,7 @@ fun Tone3000Screen(
                     }
                 }
 
-                if (popularTags.isNotEmpty() || selectedTags.isNotEmpty()) {
+                if (isSearchTab && (popularTags.isNotEmpty() || selectedTags.isNotEmpty())) {
                     FilterSection(title = "Tags") {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -530,7 +570,7 @@ fun Tone3000Screen(
                     }
                 }
 
-                FilterSection(title = "Only") {
+                if (isSearchTab) FilterSection(title = "Only") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = calibratedOnly,

@@ -51,6 +51,9 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     private val _tones = MutableStateFlow<List<Tone>>(emptyList())
     val tones: StateFlow<List<Tone>> = _tones
 
+    private val _tab = MutableStateFlow(ToneTab.SEARCH)
+    val tab: StateFlow<ToneTab> = _tab
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
@@ -131,7 +134,11 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
      * must keep their filters and results then.
      */
     fun initFilters(initialTag: String?, initialGear: String?, initialPlatform: String?, lockFormat: Boolean) {
-        if (filtersInitialized) return
+        if (filtersInitialized) {
+            // Back from a tone's page, which may have (un)favorited it
+            if (_tab.value != ToneTab.SEARCH) searchTones()
+            return
+        }
         filtersInitialized = true
         _selectedGear.value = when (initialGear) {
             "ir" -> null  // ir is not a gear any more, it is format=ir
@@ -173,6 +180,13 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         _error.value = msg
         // An empty list shows the error in place; otherwise tell the user.
         if (_tones.value.isNotEmpty()) _toastMessage.tryEmit(msg)
+    }
+
+    fun selectTab(tab: ToneTab) {
+        if (_tab.value == tab) return
+        _tab.value = tab
+        _tones.value = emptyList()
+        searchTones()
     }
 
     fun setGearFilter(gear: String?) {
@@ -431,9 +445,9 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
             _error.value = null
             try {
                 val result = withContext(Dispatchers.IO) { fetchPage(1) }
-                currentPage = 1
-                totalPages = result.total_pages
-                _tones.value = result.data
+                currentPage = result.page
+                totalPages = result.totalPages
+                _tones.value = result.tones
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -452,11 +466,11 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
             _isLoading.value = true
             try {
                 val result = withContext(Dispatchers.IO) { fetchPage(currentPage + 1) }
-                currentPage++
-                totalPages = result.total_pages
+                currentPage = result.page
+                totalPages = result.totalPages
                 // Results can shift between pages; don't list a tone twice.
                 val shown = _tones.value.mapTo(HashSet()) { it.id }
-                _tones.value = _tones.value + result.data.filter { it.id !in shown }
+                _tones.value = _tones.value + result.tones.filter { it.id !in shown }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -467,23 +481,46 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun fetchPage(page: Int): PaginatedResponse<List<Tone>> =
-        api.searchTones(
-            query = currentQuery,
-            page = page,
-            pageSize = PAGE_SIZE,
-            gear = _selectedGear.value,
-            tags = _selectedTags.value.joinToString("_").ifEmpty { null },
-            sizes = _selectedSizes.value.joinToString("_").ifEmpty { null },
-            format = _selectedPlatform.value?.value,
-            architecture = _selectedArchitecture.value.value,
-            calibrated = _calibratedOnly.value,
-            verified = _verifiedOnly.value,
-            sort = _selectedSort.value?.value
-        ) ?: throw IOException("Empty search response")
+    /** Tones from [page] on, and the page they ended at. */
+    private class PageResult(val tones: List<Tone>, val page: Int, val totalPages: Int)
+
+    private fun fetchPage(page: Int): PageResult {
+        val list = _tab.value.path
+        if (list == null) {
+            val result = api.searchTones(
+                query = currentQuery,
+                page = page,
+                pageSize = SEARCH_PAGE_SIZE,
+                gear = _selectedGear.value,
+                tags = _selectedTags.value.joinToString("_").ifEmpty { null },
+                sizes = _selectedSizes.value.joinToString("_").ifEmpty { null },
+                format = _selectedPlatform.value?.value,
+                architecture = _selectedArchitecture.value.value,
+                calibrated = _calibratedOnly.value,
+                verified = _verifiedOnly.value,
+                sort = _selectedSort.value?.value
+            ) ?: throw IOException("Empty search response")
+            return PageResult(result.data, page, result.total_pages)
+        }
+        // The user's lists can't filter by format, so filter here, reading on
+        // while a page has nothing in the format the plugin slot needs.
+        val format = _selectedPlatform.value?.value
+        var current = page
+        while (true) {
+            val result = api.getLibrary(list, current, LIBRARY_PAGE_SIZE, _selectedGear.value, currentQuery)
+            val tones = if (format == null) result.data
+                        else result.data.filter { it.formatValue().equals(format, ignoreCase = true) }
+            if (tones.isNotEmpty() || current >= result.total_pages) {
+                return PageResult(tones, current, result.total_pages)
+            }
+            current++
+        }
+    }
 
     private companion object {
         /** The most /tones/search returns per page. */
-        const val PAGE_SIZE = 25
+        const val SEARCH_PAGE_SIZE = 25
+        /** The user's lists allow up to 100. */
+        const val LIBRARY_PAGE_SIZE = 50
     }
 }
