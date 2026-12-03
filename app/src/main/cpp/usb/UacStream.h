@@ -41,7 +41,7 @@ struct UacStreamConfig {
     uint32_t requestedSampleRate = 48000;
     uint32_t requestedBlockFrames = 0;   // 0 = Auto (64 frames, power-of-2)
     int32_t inputChannel = 0;            // 0 = Ch 1, 1 = Ch 2, ... (clamped to captureChannels - 1)
-    uint32_t outUrbDepth = 6;            // Latency knob: default 6 (6ms USB queue), min 2
+    uint32_t outUrbDepth = 0;            // 0 = auto-scale with blockFrames (3..6 ms), else clamp 2..8
 };
 
 struct UacStreamStatus {

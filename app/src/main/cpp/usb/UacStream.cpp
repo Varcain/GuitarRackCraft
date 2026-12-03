@@ -518,7 +518,15 @@ bool UacStream::start(int usbFd,
     outPps_ = uacPacketsPerSecond(playbackAlt_.interval, highSpeed);
     inPacketsPerUrb_ = std::max(1u, inPps / 1000u);
     outPacketsPerUrb_ = std::max(1u, outPps_ / 1000u);
-    outUrbDepth_ = std::clamp(config.outUrbDepth, 2u, 8u);
+
+    // Scale USB OUT queue depth with user's Buffer Size when outUrbDepth == 0
+    // so small buffer sizes genuinely cut USB pipeline latency while large buffers add headroom.
+    uint32_t autoOutDepth = (blockFrames <= 16) ? 3u
+                          : (blockFrames <= 64) ? 4u
+                                                : 6u;
+    outUrbDepth_ = (config.outUrbDepth > 0)
+        ? std::clamp(config.outUrbDepth, 2u, 8u)
+        : autoOutDepth;
 
     uint32_t outFrameBytes = playbackAlt_.channels * playbackAlt_.subslotBytes;
     uint32_t inFrameBytes = captureAlt_.channels * captureAlt_.subslotBytes;
@@ -538,10 +546,15 @@ bool UacStream::start(int usbFd,
         minOutPacketFrames_ = maxOutPacketFrames_;
     }
 
-    // Ring target: blockFrames + 4 full URBs (~4ms) to absorb xHCI IN/OUT completion
-    // burst phase swing (~3.5-4ms on mobile SoCs) plus SCHED_OTHER wakeup jitter.
+    // Ring target scaled to blockFrames: after fixing post-refill trimming, observed
+    // downward excursion is ~1-1.35 ms (~52-65 frames @ 48 kHz), so 1.5-2.5 URBs
+    // above blockFrames preserves safety margin without bloating latency at 16/32f.
     uint32_t outFramesPerUrb = (sampleRate + 999u) / 1000u;
-    targetRingFrames_ = blockFrames + 4u * std::max(maxOutPacketFrames_, outFramesPerUrb);
+    uint32_t urbUnit = std::max(maxOutPacketFrames_, outFramesPerUrb);
+    uint32_t extraRing = (blockFrames <= 16) ? (urbUnit * 3u) / 2u
+                       : (blockFrames <= 64) ? (urbUnit * 2u)
+                                             : (urbUnit * 5u) / 2u;
+    targetRingFrames_ = blockFrames + extraRing;
 
     // Size ring buffers with generous headroom (power-of-2 inside RingBuffer).
     size_t ringFramesCap = std::max<size_t>(4096, static_cast<size_t>(blockFrames) * 8);
