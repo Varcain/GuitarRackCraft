@@ -76,7 +76,14 @@ object ToneFileUtils {
         }
 
         val toneDirName = toneDirName(tone)
-        val fileName = "${model.name.replace(" ", "_")}.$extension"
+        // The A1 and A2 versions of a capture often share a name; keep them
+        // apart. A1 keeps the bare name of the files saved before A2 existed.
+        val architectureSuffix = when (Architecture.fromValue(model.architecture_version)) {
+            Architecture.A2 -> "_A2"
+            Architecture.CUSTOM -> "_Custom"
+            else -> ""
+        }
+        val fileName = "${model.name.replace(" ", "_")}$architectureSuffix.$extension"
 
         return ModelFileInfo(
             isNam = isNam,
