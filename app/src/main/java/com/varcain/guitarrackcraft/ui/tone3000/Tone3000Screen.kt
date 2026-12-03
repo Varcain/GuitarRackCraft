@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MusicNote
@@ -111,6 +112,11 @@ fun Tone3000Screen(
         }
     }
 
+    // A tone picked in TONE3000's own catalog (Select flow)
+    LaunchedEffect(Unit) {
+        viewModel.openTone.collect { tone -> onNavigateToDetail(tone, selectedArchitecture.value) }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -130,8 +136,23 @@ fun Tone3000Screen(
         true.takeIf { verifiedOnly }
     ).size + selectedTags.size + selectedSizes.size
 
+    val startSelect = {
+        Tone3000Auth.startSelect(context, viewModel.selectFlowFormat(), selectedArchitecture.value)
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            // TONE3000's own catalog: always a way to the whole library,
+            // whatever the in-app search and filters show.
+            if (isAuthenticated) {
+                ExtendedFloatingActionButton(
+                    onClick = startSelect,
+                    icon = { Icon(Icons.Default.Explore, contentDescription = null) },
+                    text = { Text("Browse TONE3000") }
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -328,27 +349,28 @@ fun Tone3000Screen(
                             }
                         }
                         Text(
-                            text = "Browse thousands of tones",
+                            text = "TONE3000: NAM captures and IRs",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Sign in with your TONE3000 account to discover and download amp models, IRs, and more.",
+                            text = "Guitar RackCraft connects to TONE3000, a massive library of Neural Amp " +
+                                "Modeler (NAM) captures and IRs of real analog gear, created by a global " +
+                                "community of musicians. Sign in with your email to browse and download.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.widthIn(max = 280.dp)
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 320.dp)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
+                        // Signs in, then opens the catalog; closing the catalog
+                        // still leaves the user signed in.
                         Button(
-                            onClick = {
-                                Tone3000Auth.startLogin(context)
-                            },
+                            onClick = startSelect,
                             modifier = Modifier.fillMaxWidth(0.7f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Login with TONE3000")
+                            Text("Continue")
                         }
                     }
                 }
@@ -416,7 +438,8 @@ fun Tone3000Screen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    // The bottom padding scrolls the last tone clear of the FAB.
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items = tones) { tone ->

@@ -43,7 +43,25 @@ object Tone3000Auth {
     /** The publishable key, TONE3000's OAuth client_id. */
     val clientId: String get() = BuildConfig.T3K_PUBLISHABLE_KEY
 
-    fun startLogin(context: Context) {
+    fun startLogin(context: Context) = start(context, emptyMap())
+
+    /**
+     * prompt=select_tone: the user browses TONE3000 itself, signing in on the
+     * way, and the redirect carries the tone_id they picked. TONE3000's
+     * recommended way to browse; /tones/search is heavily rate-limited.
+     *
+     * @param format locks the catalog to one format, for a plugin slot
+     * @param architecture NAM architecture the catalog counts models in
+     */
+    fun startSelect(context: Context, format: String?, architecture: String?) = start(context, buildMap {
+        put("prompt", "select_tone")
+        put("menubar", "true")  // a close button that returns to the app
+        put("preview", "true")  // audition a tone before picking it
+        format?.let { put("format", it) }
+        architecture?.let { put("architecture", it) }
+    })
+
+    private fun start(context: Context, extraParams: Map<String, String>) {
         if (clientId.isEmpty()) {
             Toast.makeText(context, "TONE3000 sign-in is not configured in this build", Toast.LENGTH_LONG).show()
             return
@@ -61,6 +79,7 @@ object Tone3000Auth {
             .appendQueryParameter("code_challenge", base64url(sha256(verifier)))
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("state", state)
+            .apply { extraParams.forEach { (key, value) -> appendQueryParameter(key, value) } }
             .build()
         context.startActivity(Intent(Intent.ACTION_VIEW, uri))
     }

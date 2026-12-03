@@ -101,6 +101,10 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     private val _selectedSort = MutableStateFlow<TonesSort?>(null)
     val selectedSort: StateFlow<TonesSort?> = _selectedSort
 
+    /** A tone picked on TONE3000 (Select flow), for the screen to open. */
+    private val _openTone = MutableSharedFlow<Tone>(extraBufferCapacity = 1)
+    val openTone = _openTone.asSharedFlow()
+
     // Model selection dialog
     private val _modelsForTone = MutableStateFlow<Pair<Tone, List<Model>>?>(null)
     val modelsForTone: StateFlow<Pair<Tone, List<Model>>?> = _modelsForTone
@@ -394,10 +398,14 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         }
         val code = redirect.getQueryParameter("code")
         if (code == null) {
+            // canceled=true without a code: TONE3000 was closed before signing in
             val error = redirect.getQueryParameter("error")
             _toastMessage.tryEmit(if (error == null || error == "access_denied") "Sign-in cancelled" else "Sign-in failed: $error")
             return
         }
+        // Set when the user picked a tone in the Select flow
+        val pickedToneId = redirect.getQueryParameter("tone_id")
+        val wasSignedIn = tokenManager.hasTokens()
         viewModelScope.launch {
             _isLoading.value = true
             try {
@@ -407,9 +415,12 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 tokenManager.accessToken = session.access_token
                 tokenManager.refreshToken = session.refresh_token
                 _isAuthenticated.value = true
-                _toastMessage.emit("Logged in successfully")
-                fetchUser()
-                searchTones() // Refresh search with auth
+                if (!wasSignedIn) {
+                    _toastMessage.emit("Signed in to TONE3000")
+                    fetchUser()
+                    searchTones()
+                }
+                pickedToneId?.let { openPickedTone(it) }
             } catch (e: Exception) {
                 // Signed out, the screen shows the sign-in prompt, not _error.
                 _toastMessage.emit("Sign-in failed: ${e.tone3000Message()}")
@@ -418,6 +429,20 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+
+    private suspend fun openPickedTone(toneId: String) {
+        try {
+            val tone = withContext(Dispatchers.IO) {
+                api.getTone(toneId, _selectedArchitecture.value.value)
+            } ?: return
+            _openTone.emit(tone)
+        } catch (e: Exception) {
+            _toastMessage.emit("Couldn't open the tone: ${e.tone3000Message()}")
+        }
+    }
+
+    /** The format to lock TONE3000's catalog to: only a plugin slot's. */
+    fun selectFlowFormat(): String? = _selectedPlatform.value?.value.takeIf { _formatLocked.value }
 
     fun logout() {
         tokenManager.clear()
