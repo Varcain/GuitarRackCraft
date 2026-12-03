@@ -36,8 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import com.varcain.guitarrackcraft.engine.AudioDeviceOption
-import com.varcain.guitarrackcraft.engine.AudioEngine
 import com.varcain.guitarrackcraft.engine.AudioSettingsManager
+import com.varcain.guitarrackcraft.engine.UsbAudioDeviceInfo
+import com.varcain.guitarrackcraft.engine.UsbAudioManager
 import com.varcain.guitarrackcraft.ui.rack.RackViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,10 +52,23 @@ fun AudioSettingsScreen(
     val inputDevices = remember { AudioSettingsManager.getInputDevices(context) }
     val outputDevices = remember { AudioSettingsManager.getOutputDevices(context) }
 
+    val usbDevices by UsbAudioManager.usbDevices.collectAsState()
+    val isRunning by viewModel.isEngineRunning.collectAsState()
+    val streamInfo by viewModel.streamInfo.collectAsState()
+    val sampleRate by viewModel.sampleRate.collectAsState()
+    val bufferFrames by viewModel.bufferFrameCount.collectAsState()
+
+    var useDirectUsb by remember { mutableStateOf(AudioSettingsManager.isDirectUsbEnabled(context)) }
+    var selectedUsbKey by remember { mutableStateOf(AudioSettingsManager.getUsbDeviceKey(context)) }
+    var selectedUsbInputCh by remember { mutableIntStateOf(AudioSettingsManager.getUsbInputChannel(context)) }
+
     var selectedInputId by remember { mutableIntStateOf(AudioSettingsManager.getInputDeviceId(context)) }
     var selectedOutputId by remember { mutableIntStateOf(AudioSettingsManager.getOutputDeviceId(context)) }
     var selectedBufferSize by remember { mutableIntStateOf(AudioSettingsManager.getBufferSize(context)) }
-    var refreshKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        UsbAudioManager.refreshDevices(context)
+    }
 
     BackHandler { onNavigateBack() }
 
@@ -78,16 +92,92 @@ fun AudioSettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            // Direct USB Audio (UAC) section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Direct USB Audio (UAC)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Bypass Android audio stack for lower latency with full-duplex USB audio interfaces.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = useDirectUsb,
+                    onCheckedChange = { enabled ->
+                        useDirectUsb = enabled
+                        AudioSettingsManager.setDirectUsbEnabled(context, enabled)
+                        viewModel.restartEngine(context)
+                    }
+                )
+            }
+
+            if (useDirectUsb) {
+                if (usbDevices.isEmpty()) {
+                    Text(
+                        text = "No compatible full-duplex USB audio interface connected — using standard audio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val activeUsbDev = usbDevices.find { it.key == selectedUsbKey } ?: usbDevices.first()
+                    UsbDeviceDropdown(
+                        devices = usbDevices,
+                        selectedKey = activeUsbDev.key,
+                        onSelected = { key ->
+                            selectedUsbKey = key
+                            AudioSettingsManager.setUsbDeviceKey(context, key)
+                            viewModel.restartEngine(context)
+                        }
+                    )
+
+                    if (!activeUsbDev.hasPermission) {
+                        OutlinedButton(
+                            onClick = { viewModel.requestUsbPermission(context) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Grant USB Permission")
+                        }
+                    }
+
+                    val channelCount = if (streamInfo.isUsbUac && streamInfo.usbCaptureChannels > 0) {
+                        streamInfo.usbCaptureChannels
+                    } else {
+                        2
+                    }
+                    val clampedCh = selectedUsbInputCh.coerceIn(0, channelCount - 1)
+                    UsbInputChannelDropdown(
+                        channelCount = channelCount,
+                        selectedChannel = clampedCh,
+                        onSelected = { ch ->
+                            selectedUsbInputCh = ch
+                            AudioSettingsManager.setUsbInputChannel(context, ch)
+                            viewModel.restartEngine(context)
+                        }
+                    )
+                }
+            }
+
+            Divider()
+
+            val oboeEnabled = !streamInfo.isUsbUac
             // Input device selector
             DeviceDropdown(
                 label = "Input Device",
                 devices = inputDevices,
                 selectedId = selectedInputId,
+                enabled = oboeEnabled,
                 onSelected = { id ->
                     selectedInputId = id
                     AudioSettingsManager.setInputDeviceId(context, id)
                     viewModel.restartEngine(context)
-                    refreshKey++
                 }
             )
 
@@ -96,11 +186,11 @@ fun AudioSettingsScreen(
                 label = "Output Device",
                 devices = outputDevices,
                 selectedId = selectedOutputId,
+                enabled = oboeEnabled,
                 onSelected = { id ->
                     selectedOutputId = id
                     AudioSettingsManager.setOutputDeviceId(context, id)
                     viewModel.restartEngine(context)
-                    refreshKey++
                 }
             )
 
@@ -111,7 +201,6 @@ fun AudioSettingsScreen(
                     selectedBufferSize = size
                     AudioSettingsManager.setBufferSize(context, size)
                     viewModel.restartEngine(context)
-                    refreshKey++
                 }
             )
 
@@ -121,46 +210,51 @@ fun AudioSettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Current engine info + low-latency checklist
-            val isRunning by viewModel.isEngineRunning.collectAsState()
+            // Current engine info + low-latency checklist (Oboe only)
             if (isRunning) {
-                val sampleRate = remember(refreshKey) { AudioEngine.getSampleRate() }
-                val bufferFrames = remember(refreshKey) { AudioEngine.getBufferFrameCount() }
-                val streamInfo = remember(refreshKey) { AudioEngine.getStreamInfo() }
-
                 Divider()
                 Text(
                     text = "Current Session",
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
-                InfoRow("Sample Rate", "%.0f Hz".format(sampleRate))
-                InfoRow("Buffer Size", "$bufferFrames frames")
-                InfoRow("Burst Size", "${streamInfo.framesPerBurst} frames")
-                InfoRow("Audio Format", "32-bit Float")
+                if (streamInfo.isUsbUac) {
+                    InfoRow(
+                        "Audio Backend",
+                        "Direct USB · UAC${streamInfo.uacVersion} · ${streamInfo.usbBitDepth}-bit · " +
+                            "${streamInfo.usbCaptureChannels}in/${streamInfo.usbPlaybackChannels}out"
+                    )
+                    InfoRow("Sample Rate", "%.0f Hz".format(sampleRate))
+                    InfoRow("Buffer Size", "$bufferFrames frames")
+                } else {
+                    InfoRow("Sample Rate", "%.0f Hz".format(sampleRate))
+                    InfoRow("Buffer Size", "$bufferFrames frames")
+                    InfoRow("Burst Size", "${streamInfo.framesPerBurst} frames")
+                    InfoRow("Audio Format", "32-bit Float")
 
-                Spacer(modifier = Modifier.height(4.dp))
-                Divider()
-                Text(
-                    text = "Low-Latency Checklist",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                Text(
-                    text = "Based on developer.android.com/games/sdk/oboe/low-latency-audio",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Divider()
+                    Text(
+                        text = "Low-Latency Checklist",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    Text(
+                        text = "Based on developer.android.com/games/sdk/oboe/low-latency-audio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
 
-                ChecklistItem("Oboe API", true)
-                ChecklistItem("AAudio backend", streamInfo.isAAudio, "OpenSL ES")
-                ChecklistItem("Performance: Low Latency", streamInfo.outputLowLatency)
-                ChecklistItem("Sharing: Exclusive (output)", streamInfo.outputExclusive, "Shared")
-                ChecklistItem("Sharing: Exclusive (input)", streamInfo.inputExclusive, "Shared")
-                ChecklistItem("Sample rate: 48000 Hz", sampleRate.toInt() == 48000, "%.0f Hz".format(sampleRate))
-                ChecklistItem("Data callback", streamInfo.outputCallback)
-                ChecklistItem("MMAP buffer", streamInfo.outputMMap)
+                    ChecklistItem("Oboe API", true)
+                    ChecklistItem("AAudio backend", streamInfo.isAAudio, "OpenSL ES")
+                    ChecklistItem("Performance: Low Latency", streamInfo.outputLowLatency)
+                    ChecklistItem("Sharing: Exclusive (output)", streamInfo.outputExclusive, "Shared")
+                    ChecklistItem("Sharing: Exclusive (input)", streamInfo.inputExclusive, "Shared")
+                    ChecklistItem("Sample rate: 48000 Hz", sampleRate.toInt() == 48000, "%.0f Hz".format(sampleRate))
+                    ChecklistItem("Data callback", streamInfo.outputCallback)
+                    ChecklistItem("MMAP buffer", streamInfo.outputMMap)
+                }
             }
         }
     }
@@ -224,6 +318,7 @@ private fun DeviceDropdown(
     label: String,
     devices: List<AudioDeviceOption>,
     selectedId: Int,
+    enabled: Boolean = true,
     onSelected: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -236,11 +331,59 @@ private fun DeviceDropdown(
             modifier = Modifier.padding(bottom = 4.dp)
         )
         ExposedDropdownMenuBox(
+            expanded = expanded && enabled,
+            onExpandedChange = { if (enabled) expanded = it }
+        ) {
+            OutlinedTextField(
+                value = selectedDevice?.name ?: "Default",
+                onValueChange = {},
+                readOnly = true,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(),
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) }
+            )
+            ExposedDropdownMenu(
+                expanded = expanded && enabled,
+                onDismissRequest = { expanded = false }
+            ) {
+                devices.forEach { device ->
+                    DropdownMenuItem(
+                        text = { Text(device.name) },
+                        onClick = {
+                            onSelected(device.id)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsbDeviceDropdown(
+    devices: List<UsbAudioDeviceInfo>,
+    selectedKey: String,
+    onSelected: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedDevice = devices.find { it.key == selectedKey } ?: devices.firstOrNull()
+
+    Column {
+        Text(
+            text = "USB Audio Interface",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        ExposedDropdownMenuBox(
             expanded = expanded,
             onExpandedChange = { expanded = it }
         ) {
             OutlinedTextField(
-                value = selectedDevice?.name ?: "Default",
+                value = selectedDevice?.name ?: "None",
                 onValueChange = {},
                 readOnly = true,
                 modifier = Modifier
@@ -256,7 +399,54 @@ private fun DeviceDropdown(
                     DropdownMenuItem(
                         text = { Text(device.name) },
                         onClick = {
-                            onSelected(device.id)
+                            onSelected(device.key)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsbInputChannelDropdown(
+    channelCount: Int,
+    selectedChannel: Int,
+    onSelected: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val channels = (0 until channelCount.coerceAtLeast(1)).toList()
+
+    Column {
+        Text(
+            text = "USB Input Channel",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = it }
+        ) {
+            OutlinedTextField(
+                value = "Channel ${selectedChannel + 1}",
+                onValueChange = {},
+                readOnly = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(),
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) }
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                channels.forEach { ch ->
+                    DropdownMenuItem(
+                        text = { Text("Channel ${ch + 1}") },
+                        onClick = {
+                            onSelected(ch)
                             expanded = false
                         }
                     )

@@ -24,6 +24,8 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.varcain.guitarrackcraft.engine.AudioEngine
+import com.varcain.guitarrackcraft.engine.AudioSettingsManager
+import com.varcain.guitarrackcraft.engine.AudioStreamInfo
 import com.varcain.guitarrackcraft.engine.NativeEngine
 import com.varcain.guitarrackcraft.engine.PresetManager
 import com.varcain.guitarrackcraft.engine.RackManager
@@ -32,6 +34,7 @@ import com.varcain.guitarrackcraft.engine.PluginUiPreferenceManager
 import com.varcain.guitarrackcraft.engine.RecordingManager
 import com.varcain.guitarrackcraft.engine.RecentPresetsManager
 import com.varcain.guitarrackcraft.engine.UiType
+import com.varcain.guitarrackcraft.engine.UsbAudioManager
 import com.varcain.guitarrackcraft.engine.WavPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +61,17 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isEngineRunning = MutableStateFlow(false)
     val isEngineRunning: StateFlow<Boolean> = _isEngineRunning.asStateFlow()
+
+    private val _streamInfo = MutableStateFlow(AudioStreamInfo())
+    val streamInfo: StateFlow<AudioStreamInfo> = _streamInfo.asStateFlow()
+
+    private val _sampleRate = MutableStateFlow(48000f)
+    val sampleRate: StateFlow<Float> = _sampleRate.asStateFlow()
+
+    private val _bufferFrameCount = MutableStateFlow(0)
+    val bufferFrameCount: StateFlow<Int> = _bufferFrameCount.asStateFlow()
+
+    private var autoPermissionRequestedDeviceId: Int = -1
 
     private val _latencyMs = MutableStateFlow(0.0)
     val latencyMs: StateFlow<Double> = _latencyMs.asStateFlow()
@@ -133,10 +147,19 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val ctx = getApplication<Application>()
-        val inputId = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getInputDeviceId(ctx)
-        val outputId = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getOutputDeviceId(ctx)
-        val bufSize = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getBufferSize(ctx)
-        startEngine(inputDeviceId = inputId, outputDeviceId = outputId, bufferFrames = bufSize)
+        UsbAudioManager.registerHotplugReceiver(
+            context = ctx,
+            onAttached = {
+                autoPermissionRequestedDeviceId = -1
+                if (AudioSettingsManager.isDirectUsbEnabled(ctx)) {
+                    restartEngine(ctx)
+                }
+            },
+            onActiveDetached = {
+                handleUsbDisconnect(ctx)
+            }
+        )
+        startConfiguredEngine(ctx)
         updateRackState()
 
         // Refresh rack state periodically to catch external changes
@@ -153,6 +176,14 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 if (_isEngineRunning.value) {
                     try {
+                        // In Direct USB mode, detect a dead RT stream even if Android never
+                        // delivered ACTION_USB_DEVICE_DETACHED (e.g. bus stall / hub reset).
+                        if (_streamInfo.value.isUsbUac && !AudioEngine.isUsbStreamAlive()) {
+                            android.util.Log.w("AudioLifecycle", "Direct USB stream died; falling back to Oboe")
+                            handleUsbDisconnect(ctx)
+                            delay(50)
+                            continue
+                        }
                         _inputLevel.value = AudioEngine.getInputLevel()
                         _outputLevel.value = AudioEngine.getOutputLevel()
                         _inputClipping.value = AudioEngine.isInputClipping()
@@ -183,6 +214,95 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun refreshSessionState(running: Boolean) {
+        _isEngineRunning.value = running
+        if (running) {
+            _streamInfo.value = AudioEngine.getStreamInfo()
+            _sampleRate.value = AudioEngine.getSampleRate()
+            _bufferFrameCount.value = AudioEngine.getBufferFrameCount()
+        } else {
+            _streamInfo.value = AudioStreamInfo()
+            _bufferFrameCount.value = 0
+        }
+    }
+
+    private fun startConfiguredEngine(context: Context) {
+        val appCtx = context.applicationContext
+        val bufSize = AudioSettingsManager.getBufferSize(appCtx)
+        val useDirectUsb = AudioSettingsManager.isDirectUsbEnabled(appCtx)
+
+        viewModelScope.launch {
+            try {
+                if (useDirectUsb) {
+                    val preferredKey = AudioSettingsManager.getUsbDeviceKey(appCtx)
+                    val usbDev = UsbAudioManager.findTargetDevice(appCtx, preferredKey)
+                    if (usbDev != null) {
+                        if (UsbAudioManager.hasPermission(appCtx, usbDev)) {
+                            val opened = UsbAudioManager.openOrReuseDevice(appCtx, usbDev)
+                            if (opened != null) {
+                                val inputCh = AudioSettingsManager.getUsbInputChannel(appCtx)
+                                val started = AudioEngine.startUsb(
+                                    usbFd = opened.fd,
+                                    rawDescriptors = opened.rawDescriptors,
+                                    sampleRate = 48000f,
+                                    bufferFrames = bufSize,
+                                    inputChannel = inputCh
+                                )
+                                android.util.Log.i("AudioLifecycle", "RackViewModel.startUsb() result=$started")
+                                if (started) {
+                                    refreshSessionState(true)
+                                    _errorMessage.value = null
+                                    return@launch
+                                } else {
+                                    AudioEngine.stop()
+                                    UsbAudioManager.closeActiveDevice()
+                                    _errorMessage.value = "Direct USB Audio failed to start — using standard audio"
+                                }
+                            }
+                        } else {
+                            // No permission yet: request once automatically, run Oboe meanwhile.
+                            UsbAudioManager.closeActiveDevice()
+                            if (autoPermissionRequestedDeviceId != usbDev.deviceId) {
+                                autoPermissionRequestedDeviceId = usbDev.deviceId
+                                UsbAudioManager.requestPermission(appCtx, usbDev) { granted ->
+                                    if (granted && AudioSettingsManager.isDirectUsbEnabled(appCtx)) {
+                                        restartEngine(appCtx)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        UsbAudioManager.closeActiveDevice()
+                    }
+                } else {
+                    UsbAudioManager.closeActiveDevice()
+                }
+
+                // Oboe path / fallback (sanitize saved IDs in case USB card is gone or re-probing)
+                val inputId = AudioSettingsManager.sanitizeInputDeviceId(
+                    appCtx, AudioSettingsManager.getInputDeviceId(appCtx)
+                )
+                val outputId = AudioSettingsManager.sanitizeOutputDeviceId(
+                    appCtx, AudioSettingsManager.getOutputDeviceId(appCtx)
+                )
+                android.util.Log.i("AudioLifecycle", "RackViewModel.startEngine(input=$inputId, output=$outputId, buf=$bufSize)")
+                val started = AudioEngine.start(
+                    inputDeviceId = inputId,
+                    outputDeviceId = outputId,
+                    bufferFrames = bufSize
+                )
+                android.util.Log.i("AudioLifecycle", "RackViewModel.startEngine() result=$started")
+                refreshSessionState(started)
+                if (started && !useDirectUsb) {
+                    _errorMessage.value = null
+                }
+            } catch (e: Exception) {
+                refreshSessionState(false)
+                _errorMessage.value = "Failed to start engine: ${e.message}"
+            }
+        }
+    }
+
     fun startEngine(inputDeviceId: Int = 0, outputDeviceId: Int = 0, bufferFrames: Int = 0) {
         android.util.Log.i("AudioLifecycle", "RackViewModel.startEngine(input=$inputDeviceId, output=$outputDeviceId, buf=$bufferFrames) (thread=${Thread.currentThread().name})")
         viewModelScope.launch {
@@ -193,11 +313,12 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                     bufferFrames = bufferFrames
                 )
                 android.util.Log.i("AudioLifecycle", "RackViewModel.startEngine() result=$started")
-                _isEngineRunning.value = started
+                refreshSessionState(started)
                 if (started) {
                     _errorMessage.value = null
                 }
             } catch (e: Exception) {
+                refreshSessionState(false)
                 _errorMessage.value = "Failed to start engine: ${e.message}"
             }
         }
@@ -206,15 +327,42 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
     private var restartJob: Job? = null
 
     fun restartEngine(context: Context) {
+        val appCtx = context.applicationContext
         restartJob?.cancel()
         restartJob = viewModelScope.launch {
-            val inputId = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getInputDeviceId(context)
-            val outputId = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getOutputDeviceId(context)
-            val bufSize = com.varcain.guitarrackcraft.engine.AudioSettingsManager.getBufferSize(context)
-            android.util.Log.i("AudioLifecycle", "RackViewModel.restartEngine(input=$inputId, output=$outputId, buf=$bufSize)")
-            stopEngine()
+            // Keep USB claims open across same-device restarts (e.g. buffer size or input channel
+            // changes) so we don't trigger a snd-usb-audio reprobe race.
+            val keepUsb = AudioSettingsManager.isDirectUsbEnabled(appCtx) && run {
+                val target = UsbAudioManager.findTargetDevice(appCtx, AudioSettingsManager.getUsbDeviceKey(appCtx))
+                target != null && UsbAudioManager.isActiveDevice(target.deviceId)
+            }
+            android.util.Log.i("AudioLifecycle", "RackViewModel.restartEngine(keepUsb=$keepUsb)")
+            stopEngine(releaseUsb = !keepUsb)
             delay(100)
-            startEngine(inputDeviceId = inputId, outputDeviceId = outputId, bufferFrames = bufSize)
+            startConfiguredEngine(appCtx)
+        }
+    }
+
+    fun requestUsbPermission(context: Context) {
+        val appCtx = context.applicationContext
+        val target = UsbAudioManager.findTargetDevice(appCtx, AudioSettingsManager.getUsbDeviceKey(appCtx))
+            ?: return
+        autoPermissionRequestedDeviceId = target.deviceId
+        UsbAudioManager.requestPermission(appCtx, target) { granted ->
+            if (granted && AudioSettingsManager.isDirectUsbEnabled(appCtx)) {
+                restartEngine(appCtx)
+            }
+        }
+    }
+
+    private fun handleUsbDisconnect(context: Context) {
+        val appCtx = context.applicationContext
+        autoPermissionRequestedDeviceId = -1
+        restartJob?.cancel()
+        restartJob = viewModelScope.launch {
+            stopEngine(releaseUsb = true)
+            delay(100)
+            startConfiguredEngine(appCtx)
         }
     }
 
@@ -224,11 +372,14 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         _outputClipping.value = false
     }
 
-    fun stopEngine() {
-        android.util.Log.i("AudioLifecycle", "RackViewModel.stopEngine() -> native (thread=${Thread.currentThread().name})")
+    fun stopEngine(releaseUsb: Boolean = true) {
+        android.util.Log.i("AudioLifecycle", "RackViewModel.stopEngine(releaseUsb=$releaseUsb) -> native (thread=${Thread.currentThread().name})")
         stopRecording()
         AudioEngine.stop()
-        _isEngineRunning.value = false
+        if (releaseUsb) {
+            UsbAudioManager.closeActiveDevice()
+        }
+        refreshSessionState(false)
     }
 
     fun toggleRecording(context: Context) {
@@ -582,5 +733,6 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        UsbAudioManager.unregisterHotplugReceiver()
     }
 }
