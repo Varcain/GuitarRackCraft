@@ -23,17 +23,21 @@
 
 #include <android/log.h>
 #include <cerrno>
+#include <climits>
+#include <cstdio>
 #include <cstring>
+#include <dlfcn.h>
 #include <linux/usb/ch9.h>
 #include <linux/usbdevice_fs.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <set>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 #include <algorithm>
-#include <climits>
 
 #define LOG_TAG "UacStream"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -44,10 +48,81 @@ namespace guitarrackcraft {
 
 namespace {
 
-constexpr uint32_t kInUrbCount = 8;           // Costs zero latency, prevents IN starvation
+constexpr uint32_t kInUrbCount = 12;          // Costs zero latency, prevents IN starvation
 constexpr uint32_t kFbUrbCount = 2;
 constexpr uint32_t kDefaultBlockFrames = 64;
 constexpr int kMaxConsecutiveTimeouts = 10;   // 10 * 50ms = 500ms with zero completions -> dead
+
+// Android APerformanceHint API (API 33+, libandroid.so) resolved via dlsym
+// so minSdk 26 builds stay compatible. Lifts uclamp.min and keeps grc-uac-rt
+// off low-clocked efficiency cores without needing SCHED_FIFO / root.
+struct PerfHintApi {
+    using GetManagerFn = void* (*)();
+    using CreateSessionFn = void* (*)(void*, const int32_t*, size_t, int64_t);
+    using ReportDurationFn = int (*)(void*, int64_t);
+    using CloseSessionFn = void (*)(void*);
+
+    GetManagerFn getManager = nullptr;
+    CreateSessionFn createSession = nullptr;
+    ReportDurationFn reportDuration = nullptr;
+    CloseSessionFn closeSession = nullptr;
+
+    bool available() const { return getManager && createSession && closeSession; }
+};
+
+const PerfHintApi& getPerfHintApi() {
+    static PerfHintApi api = [] {
+        PerfHintApi a;
+        a.getManager = reinterpret_cast<PerfHintApi::GetManagerFn>(
+            dlsym(RTLD_DEFAULT, "APerformanceHint_getManager"));
+        a.createSession = reinterpret_cast<PerfHintApi::CreateSessionFn>(
+            dlsym(RTLD_DEFAULT, "APerformanceHint_createSession"));
+        a.reportDuration = reinterpret_cast<PerfHintApi::ReportDurationFn>(
+            dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration"));
+        a.closeSession = reinterpret_cast<PerfHintApi::CloseSessionFn>(
+            dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession"));
+        return a;
+    }();
+    return api;
+}
+
+// Keep the RT thread off the slowest little-core cluster on heterogeneous SoCs.
+unsigned long pinToFastCores() {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    int count = (n > 0 && n <= 64) ? static_cast<int>(n) : 0;
+    if (count <= 2) return 0;
+
+    long maxFreq[64] = {};
+    long highest = 0;
+    long lowest = LONG_MAX;
+    for (int i = 0; i < count; ++i) {
+        char path[96];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        FILE* f = std::fopen(path, "r");
+        if (!f) continue;
+        long v = 0;
+        if (std::fscanf(f, "%ld", &v) == 1 && v > 0) {
+            maxFreq[i] = v;
+            if (v > highest) highest = v;
+            if (v < lowest) lowest = v;
+        }
+        std::fclose(f);
+    }
+    if (highest <= 0 || lowest >= highest) return 0;
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    unsigned long mask = 0;
+    for (int i = 0; i < count; ++i) {
+        if (maxFreq[i] > lowest) {
+            CPU_SET(i, &set);
+            if (i < 64) mask |= (1UL << i);
+        }
+    }
+    if (mask == 0) return 0;
+    return (sched_setaffinity(0, sizeof(set), &set) == 0) ? mask : 0;
+}
 
 int usbControlTransfer(int fd,
                        uint8_t requestType,
@@ -764,8 +839,31 @@ void UacStream::refillPlaybackUrb(IsoUrb& iso) {
 
 void UacStream::ioThreadFunc() {
     pthread_setname_np(pthread_self(), "grc-uac-rt");
-    if (setpriority(PRIO_PROCESS, static_cast<id_t>(getTid()), -19) != 0) {
+    const long tid = getTid();
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), -19) != 0) {
         LOGW("setpriority(-19) failed: errno=%d", errno);
+    }
+
+    unsigned long coreMask = pinToFastCores();
+    if (coreMask != 0) {
+        LOGI("grc-uac-rt tid=%ld pinned to fast cores mask=0x%lx", tid, coreMask);
+    }
+
+    // Create ADPF PerformanceHint session (API 33+) so Android lifts uclamp.min
+    // and avoids multi-millisecond runqueue/DVFS stalls on our 1 ms USB cadence.
+    const auto& perfApi = getPerfHintApi();
+    void* perfSession = nullptr;
+    constexpr int64_t kPerfTargetNs = 1'000'000LL;  // 1 ms USB frame period
+    if (perfApi.available()) {
+        void* mgr = perfApi.getManager();
+        if (mgr) {
+            int32_t tids[1] = { static_cast<int32_t>(tid) };
+            perfSession = perfApi.createSession(mgr, tids, 1, kPerfTargetNs);
+            if (perfSession) {
+                LOGI("PerformanceHint session created for grc-uac-rt tid=%ld target=%lldns",
+                     tid, static_cast<long long>(kPerfTargetNs));
+            }
+        }
     }
 
     // Submit initial Capture (IN) URBs.
@@ -824,6 +922,8 @@ void UacStream::ioThreadFunc() {
     int64_t statsStartNs = nowNs();
     int64_t lastWakeNs = statsStartNs;
     int64_t maxWakeUs = 0;
+    int64_t perfWindowMaxNs = 0;
+    uint32_t perfWakeCounter = 0;
     uint32_t statInFrames = 0;
     uint32_t statOutFrames = 0;
     uint32_t statInErrs = 0;
@@ -957,6 +1057,21 @@ void UacStream::ioThreadFunc() {
             statOutUnders += static_cast<uint32_t>(xrunsAfterOut - xrunsBeforeOut);
         }
 
+        // Report actual duration to ADPF every 16 wakes (~16 ms) so PowerHAL lifts
+        // uclamp.min when wakeup/processing latency approaches or exceeds the 1 ms target.
+        if (perfSession && perfApi.reportDuration) {
+            int64_t workNs = nowNs() - wakeNs;
+            // Include excess wakeup delay above nominal 1 ms period so runqueue stalls boost uclamp.
+            int64_t lateNs = std::max<int64_t>(0, (wakeGapUs * 1000LL) - kPerfTargetNs);
+            int64_t reportedNs = std::max<int64_t>(workNs + lateNs, 250'000LL);
+            if (reportedNs > perfWindowMaxNs) perfWindowMaxNs = reportedNs;
+            if (++perfWakeCounter >= 16) {
+                perfApi.reportDuration(perfSession, perfWindowMaxNs);
+                perfWindowMaxNs = 0;
+                perfWakeCounter = 0;
+            }
+        }
+
         // Update atomic latency estimate (ms).
         double inUrbMs = 1.0;
         double outUrbsMs = static_cast<double>(outUrbDepth_);
@@ -1024,6 +1139,11 @@ void UacStream::ioThreadFunc() {
 
     if (inFlightCount_ > 0) {
         LOGW("Teardown finished with %d URBs un-reaped", inFlightCount_);
+    }
+
+    if (perfSession && perfApi.closeSession) {
+        perfApi.closeSession(perfSession);
+        perfSession = nullptr;
     }
 
     running_.store(false, std::memory_order_release);
