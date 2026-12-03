@@ -19,10 +19,7 @@
 
 package com.varcain.guitarrackcraft.ui.tone3000
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
-import java.net.URLEncoder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -154,10 +151,7 @@ fun Tone3000Screen(
                     } else {
                         FilledTonalButton(
                             onClick = {
-                                val redirectUrl = URLEncoder.encode("guitarrackcraft://tone3000auth", "UTF-8")
-                                val url = "https://www.tone3000.com/api/v1/auth?redirect_url=$redirectUrl"
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                                Tone3000Auth.startLogin(context)
                             },
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
@@ -303,10 +297,7 @@ fun Tone3000Screen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = {
-                                val redirectUrl = URLEncoder.encode("guitarrackcraft://tone3000auth", "UTF-8")
-                                val url = "https://www.tone3000.com/api/v1/auth?redirect_url=$redirectUrl"
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                                Tone3000Auth.startLogin(context)
                             },
                             modifier = Modifier.fillMaxWidth(0.7f),
                             shape = RoundedCornerShape(12.dp)

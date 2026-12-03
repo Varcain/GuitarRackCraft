@@ -37,5 +37,22 @@ class TokenManager(context: Context) {
         prefs.edit().remove("access_token").remove("refresh_token").apply()
     }
 
+    /** Remember the state and PKCE verifier of a sign-in waiting for its redirect. */
+    fun setPendingLogin(state: String, verifier: String) {
+        prefs.edit().putString("login_state", state).putString("login_verifier", verifier).apply()
+    }
+
+    /**
+     * The PKCE verifier of the pending sign-in if [state] is the one it was
+     * started with, consuming it; null for a redirect this app didn't ask for.
+     */
+    fun takeLoginVerifier(state: String?): String? {
+        val expected = prefs.getString("login_state", null) ?: return null
+        if (state != expected) return null
+        val verifier = prefs.getString("login_verifier", null)
+        prefs.edit().remove("login_state").remove("login_verifier").apply()
+        return verifier
+    }
+
     fun hasTokens(): Boolean = accessToken != null
 }

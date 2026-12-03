@@ -19,9 +19,6 @@
 
 package com.varcain.guitarrackcraft.ui.tone3000
 
-import android.content.Intent
-import android.net.Uri
-import java.net.URLEncoder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -384,10 +381,7 @@ fun ToneDetailScreen(
                                     if (modelsError!!.contains("login", ignoreCase = true)) {
                                         Button(
                                             onClick = {
-                                                val redirectUrl = URLEncoder.encode("guitarrackcraft://tone3000auth", "UTF-8")
-                                                val url = "https://www.tone3000.com/api/v1/auth?redirect_url=$redirectUrl"
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                context.startActivity(intent)
+                                                Tone3000Auth.startLogin(context)
                                             },
                                             shape = RoundedCornerShape(12.dp)
                                         ) {

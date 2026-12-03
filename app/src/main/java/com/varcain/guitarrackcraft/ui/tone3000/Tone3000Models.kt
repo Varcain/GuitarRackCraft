@@ -87,15 +87,6 @@ data class Session(
     val token_type: String
 ) : Serializable
 
-data class AuthRequest(
-    val api_key: String
-) : Serializable
-
-data class RefreshRequest(
-    val refresh_token: String,
-    val access_token: String
-) : Serializable
-
 data class User(
     val id: String,
     val username: String,

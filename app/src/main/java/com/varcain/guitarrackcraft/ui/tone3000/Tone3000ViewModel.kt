@@ -20,6 +20,8 @@
 package com.varcain.guitarrackcraft.ui.tone3000
 
 import android.app.Application
+import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.varcain.guitarrackcraft.engine.NativeEngine
@@ -132,10 +134,10 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
             fetchUser()
         }
 
-        // Listen for auth callback
+        // Listen for the sign-in redirect
         viewModelScope.launch {
-            Tone3000CallbackHandler.apiKeyFlow.collectLatest { apiKey ->
-                exchangeApiKey(apiKey)
+            Tone3000CallbackHandler.authFlow.collectLatest { redirect ->
+                completeLogin(redirect)
             }
         }
 
@@ -425,23 +427,31 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun exchangeApiKey(apiKey: String) {
+    private fun completeLogin(redirect: Uri) {
+        // The state ties the redirect to the sign-in this app started (CSRF).
+        val verifier = tokenManager.takeLoginVerifier(redirect.getQueryParameter("state"))
+        if (verifier == null) {
+            Log.w("Tone3000ViewModel", "Ignoring sign-in redirect with unknown state")
+            return
+        }
+        val code = redirect.getQueryParameter("code")
+        if (code == null) {
+            val error = redirect.getQueryParameter("error")
+            _toastMessage.tryEmit(if (error == null || error == "access_denied") "Sign-in cancelled" else "Sign-in failed: $error")
+            return
+        }
         viewModelScope.launch {
             _isLoading.value = true
             try {
                 val session = withContext(Dispatchers.IO) {
-                    api.exchangeApiKey(apiKey)
+                    api.exchangeCode(code, verifier)
                 }
-                if (session != null) {
-                    tokenManager.accessToken = session.access_token
-                    tokenManager.refreshToken = session.refresh_token
-                    _isAuthenticated.value = true
-                    _toastMessage.emit("Logged in successfully")
-                    fetchUser()
-                    searchTones() // Refresh search with auth
-                } else {
-                    _error.value = "Authentication failed (no session)"
-                }
+                tokenManager.accessToken = session.access_token
+                tokenManager.refreshToken = session.refresh_token
+                _isAuthenticated.value = true
+                _toastMessage.emit("Logged in successfully")
+                fetchUser()
+                searchTones() // Refresh search with auth
             } catch (e: Exception) {
                 handleApiError(e, "Authentication failed")
             } finally {

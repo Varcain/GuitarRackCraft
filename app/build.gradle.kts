@@ -57,6 +57,11 @@ android {
         versionCode = providers.gradleProperty("grcVersionCode").map { it.toInt() }.getOrElse(100)  // 0.1
         versionName = providers.gradleProperty("grcVersionName").getOrElse("0.1-main")
 
+        // TONE3000 publishable key (the OAuth client_id; public by design, never
+        // the t3k_cs_ secret). Empty disables TONE3000 sign-in.
+        val t3kPublishableKey = providers.gradleProperty("T3K_PUBLISHABLE_KEY").getOrElse("")
+        buildConfigField("String", "T3K_PUBLISHABLE_KEY", "\"$t3kPublishableKey\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true

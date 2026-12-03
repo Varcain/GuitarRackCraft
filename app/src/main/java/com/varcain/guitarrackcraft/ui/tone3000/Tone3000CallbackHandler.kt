@@ -19,18 +19,20 @@
 
 package com.varcain.guitarrackcraft.ui.tone3000
 
+import android.net.Uri
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
 object Tone3000CallbackHandler {
-    private val _apiKeyChannel = Channel<String>(capacity = Channel.BUFFERED)
-    val apiKeyFlow = _apiKeyChannel.receiveAsFlow()
+    /** OAuth redirects to Tone3000Auth.REDIRECT_URI, with code/state/error. */
+    private val _authChannel = Channel<Uri>(capacity = Channel.BUFFERED)
+    val authFlow = _authChannel.receiveAsFlow()
 
     private val _toneUrlChannel = Channel<String>(capacity = Channel.BUFFERED)
     val toneUrlFlow = _toneUrlChannel.receiveAsFlow()
 
-    fun onApiKeyReceived(apiKey: String) {
-        _apiKeyChannel.trySend(apiKey)
+    fun onAuthRedirect(uri: Uri) {
+        _authChannel.trySend(uri)
     }
 
     fun onToneUrlReceived(toneUrl: String) {

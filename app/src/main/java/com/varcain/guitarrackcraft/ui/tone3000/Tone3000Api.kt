@@ -21,12 +21,11 @@ package com.varcain.guitarrackcraft.ui.tone3000
 
 import android.util.Log
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import com.varcain.guitarrackcraft.BuildConfig
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 class ApiException(val code: Int, val errorBody: String?) : Exception("API Error $code: $errorBody")
@@ -67,7 +66,6 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                     return null
                 }
 
-                val refreshToken = tokenManager.refreshToken ?: return null
                 val accessToken = tokenManager.accessToken ?: return null
 
                 Log.d(tag, "Attempting token refresh")
@@ -78,8 +76,9 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                             .build()
                     }
 
+                    val refreshToken = tokenManager.refreshToken ?: return null
                     val newSession = try {
-                        refreshSession(refreshToken, accessToken)
+                        refreshSession(refreshToken)
                     } catch (e: Exception) {
                         null
                     }
@@ -108,57 +107,42 @@ class Tone3000Api(private val tokenManager: TokenManager) {
         return result
     }
 
+    /** Trade the authorization code from the sign-in redirect for tokens. */
     @Throws(ApiException::class, IOException::class)
-    fun exchangeApiKey(apiKey: String): Session? {
-        val json = gson.toJson(AuthRequest(apiKey))
-        val body = json.toRequestBody("application/json".toMediaType())
-        val request = Request.Builder()
-            .url("$baseUrl/auth/session")
-            .header("User-Agent", userAgent)
-            .header("X-App-Id", appId)
-            .post(body)
+    fun exchangeCode(code: String, codeVerifier: String): Session = postToken(
+        FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("code_verifier", codeVerifier)
+            .add("redirect_uri", Tone3000Auth.REDIRECT_URI)
+            .add("client_id", Tone3000Auth.clientId)
             .build()
-
-        return try {
-            OkHttpClient().newCall(request).execute().use { response ->
-                val responseBody = response.body?.string()
-                if (!response.isSuccessful) {
-                    Log.e(tag, "exchangeApiKey failed: ${response.code} - $responseBody")
-                    throw ApiException(response.code, responseBody)
-                }
-                gson.fromJson(responseBody, Session::class.java)
-            }
-        } catch (e: Exception) {
-            if (e is ApiException) throw e
-            Log.e(tag, "exchangeApiKey exception", e)
-            throw e
-        }
-    }
+    )
 
     @Throws(ApiException::class, IOException::class)
-    private fun refreshSession(refreshToken: String, accessToken: String): Session? {
-        val json = gson.toJson(RefreshRequest(refreshToken, accessToken))
-        val body = json.toRequestBody("application/json".toMediaType())
+    private fun refreshSession(refreshToken: String): Session = postToken(
+        FormBody.Builder()
+            .add("grant_type", "refresh_token")
+            .add("refresh_token", refreshToken)
+            .add("client_id", Tone3000Auth.clientId)
+            .build()
+    )
+
+    /** POST to the OAuth token endpoint; same response for every grant type. */
+    private fun postToken(form: FormBody): Session {
         val request = Request.Builder()
-            .url("$baseUrl/auth/session/refresh")
+            .url("$baseUrl/oauth/token")
             .header("User-Agent", userAgent)
             .header("X-App-Id", appId)
-            .post(body)
+            .post(form)
             .build()
-
-        return try {
-            OkHttpClient().newCall(request).execute().use { response ->
-                val responseBody = response.body?.string()
-                if (!response.isSuccessful) {
-                    Log.e(tag, "refreshSession failed: ${response.code} - $responseBody")
-                    throw ApiException(response.code, responseBody)
-                }
-                gson.fromJson(responseBody, Session::class.java)
+        OkHttpClient().newCall(request).execute().use { response ->
+            val responseBody = response.body?.string()
+            if (!response.isSuccessful) {
+                Log.e(tag, "token request failed: ${response.code} - $responseBody")
+                throw ApiException(response.code, responseBody)
             }
-        } catch (e: Exception) {
-            if (e is ApiException) throw e
-            Log.e(tag, "refreshSession exception", e)
-            throw e
+            return gson.fromJson(responseBody, Session::class.java)
         }
     }
 
@@ -172,9 +156,9 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                     Log.e(tag, "getUser failed: ${response.code} - $responseBody")
                     throw ApiException(response.code, responseBody)
                 }
-                val type = object : TypeToken<DataWrapper<User>>() {}.type
-                val wrapper: DataWrapper<User> = gson.fromJson(responseBody, type)
-                wrapper.data
+                // A bare User object; also accept the older { data: User } wrapper.
+                val root = JsonParser.parseString(responseBody).asJsonObject
+                gson.fromJson(root.getAsJsonObject("data") ?: root, User::class.java)
             }
         } catch (e: Exception) {
             if (e is ApiException) throw e
@@ -318,7 +302,7 @@ class Tone3000Api(private val tokenManager: TokenManager) {
     private fun normalizeGearFilter(gear: String): String =
         gear.split(",")
             .filter { it.isNotBlank() }
-            .joinToString("-") { if (it == "full-rig") "amp-cab" else it }
+            .joinToString("_") { if (it == "full-rig") "amp-cab" else it }
 
     fun downloadFile(url: String, destFile: java.io.File): Boolean {
         val httpUrl = url.toHttpUrlOrNull()

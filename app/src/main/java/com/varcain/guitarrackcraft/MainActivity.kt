@@ -87,11 +87,8 @@ class MainActivity : ComponentActivity() {
             if (uri.scheme == "guitarrackcraft") {
                 when (uri.host) {
                     "tone3000auth" -> {
-                        val apiKey = uri.getQueryParameter("api_key")
-                        if (apiKey != null) {
-                            android.util.Log.d("MainActivity", "Received Tone3000 api_key")
-                            Tone3000CallbackHandler.onApiKeyReceived(apiKey)
-                        }
+                        android.util.Log.d("MainActivity", "Received Tone3000 sign-in redirect")
+                        Tone3000CallbackHandler.onAuthRedirect(uri)
                     }
                     "tone3000select" -> {
                         val toneUrl = uri.getQueryParameter("tone_url")
