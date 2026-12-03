@@ -135,6 +135,8 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
     chain_.setSampleRate(sampleRate_, callbackFrameCount_);
     chain_.activate();
 
+    // Clear any transient xruns accumulated while chain_.activate() launched plugins/Wine.
+    uacStream_->resetXRunCount();
     isRunning_.store(true, std::memory_order_release);
     LOGI("startUsb() EXIT tid=%ld Direct USB UAC%d started at %.0f Hz",
          getTid(), status.uacVersion, sampleRate_);
@@ -417,8 +419,14 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<double>(now - lastLog).count() >= 1.0) {
             lastLog = now;
-            LOGI("processAudioBlock: source=%s numFrames=%d inputPeak=%.4f",
-                 useWav ? "WAV" : (uacStream_ ? "UAC" : "mic"), numFrames, inputPeak);
+            if (uacStream_) {
+                LOGI("processAudioBlock: source=%s numFrames=%d inputPeak=%.4f uacXruns=%d vstUnder=%d",
+                     useWav ? "WAV" : "UAC", numFrames, inputPeak,
+                     uacStream_->getXRunCount(), vstUnderruns_.load());
+            } else {
+                LOGI("processAudioBlock: source=%s numFrames=%d inputPeak=%.4f",
+                     useWav ? "WAV" : "mic", numFrames, inputPeak);
+            }
         }
     }
 

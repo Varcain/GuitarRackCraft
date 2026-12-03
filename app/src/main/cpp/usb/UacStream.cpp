@@ -31,7 +31,9 @@
 #include <set>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <algorithm>
+#include <climits>
 
 #define LOG_TAG "UacStream"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -461,10 +463,10 @@ bool UacStream::start(int usbFd,
         minOutPacketFrames_ = maxOutPacketFrames_;
     }
 
-    // Ring target: blockFrames + 1 full URB worth of playback frames so OUT refill
-    // never underruns when 48-frame USB packets feed 64-frame DSP blocks.
+    // Ring target: blockFrames + 2 full URBs of playback frames so the 48-frame USB
+    // packet vs power-of-2 block beat pattern always retains >= 1 full URB of jitter margin.
     uint32_t outFramesPerUrb = (sampleRate + 999u) / 1000u;
-    targetRingFrames_ = blockFrames + std::max(maxOutPacketFrames_, outFramesPerUrb);
+    targetRingFrames_ = blockFrames + 2u * std::max(maxOutPacketFrames_, outFramesPerUrb);
 
     // Size ring buffers with generous headroom (power-of-2 inside RingBuffer).
     size_t ringFramesCap = std::max<size_t>(4096, static_cast<size_t>(blockFrames) * 8);
@@ -813,6 +815,25 @@ void UacStream::ioThreadFunc() {
     const uint32_t blockFrames = status_.blockFrames;
     const double sampleRateD = static_cast<double>(status_.sampleRate);
 
+    // 1-second diagnostic counters (RT-thread only, zero allocations)
+    auto nowNs = []() -> int64_t {
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
+    };
+    int64_t statsStartNs = nowNs();
+    int64_t lastWakeNs = statsStartNs;
+    int64_t maxWakeUs = 0;
+    uint32_t statInFrames = 0;
+    uint32_t statOutFrames = 0;
+    uint32_t statInErrs = 0;
+    uint32_t statOutUnders = 0;
+    int statLastInStatus = 0;
+    uint32_t statRingMin = UINT32_MAX;
+    uint32_t statRingMax = 0;
+    const uint32_t inFrameBytes = captureAlt_.channels * captureAlt_.subslotBytes;
+    const uint32_t outFrameBytes = playbackAlt_.channels * playbackAlt_.subslotBytes;
+
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !disconnected_.load(std::memory_order_acquire)) {
         struct pollfd pfd{};
@@ -820,6 +841,11 @@ void UacStream::ioThreadFunc() {
         pfd.events = POLLOUT;  // usbfs signals POLLOUT when a completed URB is ready to reap
 
         int pr = poll(&pfd, 1, 50);
+        int64_t wakeNs = nowNs();
+        int64_t wakeGapUs = (wakeNs - lastWakeNs) / 1000;
+        if (wakeGapUs > maxWakeUs) maxWakeUs = wakeGapUs;
+        lastWakeNs = wakeNs;
+
         if (pr < 0) {
             if (errno == EINTR) continue;
             LOGE("poll() failed: errno=%d (%s)", errno, strerror(errno));
@@ -893,6 +919,16 @@ void UacStream::ioThreadFunc() {
 
         // Phase 3: Decode Capture URBs & immediately resubmit.
         for (size_t i = 0; i < nIn; ++i) {
+            struct usbdevfs_urb* u = reapedIn[i]->urb();
+            for (uint32_t p = 0; p < reapedIn[i]->numPackets; ++p) {
+                const auto& d = u->iso_frame_desc[p];
+                if (d.status != 0) {
+                    ++statInErrs;
+                    statLastInStatus = static_cast<int>(d.status);
+                } else {
+                    statInFrames += d.actual_length / inFrameBytes;
+                }
+            }
             handleCaptureUrb(*reapedIn[i]);
         }
 
@@ -908,8 +944,17 @@ void UacStream::ioThreadFunc() {
         }
 
         // Phase 5: Refill & resubmit Playback URBs.
+        int32_t xrunsBeforeOut = xrunCount_.load(std::memory_order_relaxed);
         for (size_t i = 0; i < nOut; ++i) {
             refillPlaybackUrb(*reapedOut[i]);
+            statOutFrames += static_cast<uint32_t>(reapedOut[i]->urb()->buffer_length) / outFrameBytes;
+            uint32_t rf = static_cast<uint32_t>(playbackRing_.available() / 2);
+            if (rf < statRingMin) statRingMin = rf;
+            if (rf > statRingMax) statRingMax = rf;
+        }
+        int32_t xrunsAfterOut = xrunCount_.load(std::memory_order_relaxed);
+        if (xrunsAfterOut > xrunsBeforeOut) {
+            statOutUnders += static_cast<uint32_t>(xrunsAfterOut - xrunsBeforeOut);
         }
 
         // Update atomic latency estimate (ms).
@@ -918,6 +963,24 @@ void UacStream::ioThreadFunc() {
         double ringMs = (static_cast<double>(playbackRing_.available() / 2) / sampleRateD) * 1000.0;
         double blockMs = (static_cast<double>(blockFrames) / sampleRateD) * 1000.0;
         latencyMs_.store(inUrbMs + blockMs + ringMs + outUrbsMs, std::memory_order_relaxed);
+
+        // Rate-limited 1-second diagnostics
+        if (wakeNs - statsStartNs >= 1'000'000'000LL) {
+            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outUnder=%u maxWakeUs=%lld totalXruns=%d",
+                 statInFrames, statOutFrames,
+                 statRingMin == UINT32_MAX ? 0u : statRingMin, statRingMax, targetRingFrames_,
+                 statInErrs, statLastInStatus, statOutUnders,
+                 static_cast<long long>(maxWakeUs), xrunCount_.load(std::memory_order_relaxed));
+            statsStartNs = wakeNs;
+            statInFrames = 0;
+            statOutFrames = 0;
+            statInErrs = 0;
+            statOutUnders = 0;
+            statLastInStatus = 0;
+            statRingMin = UINT32_MAX;
+            statRingMax = 0;
+            maxWakeUs = 0;
+        }
     }
 
     // Deterministic URB teardown: discard every still-in-flight URB (synchronous usb_kill_urb),

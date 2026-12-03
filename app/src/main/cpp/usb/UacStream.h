@@ -88,6 +88,7 @@ public:
     UacStreamStatus getStatus() const { return status_; }
     double getLatencyMs() const { return latencyMs_.load(std::memory_order_relaxed); }
     int32_t getXRunCount() const { return xrunCount_.load(std::memory_order_relaxed); }
+    void resetXRunCount() { xrunCount_.store(0, std::memory_order_relaxed); }
 
 private:
     struct IsoUrb;
