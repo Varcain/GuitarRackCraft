@@ -6181,6 +6181,7 @@ struct X11NativeDisplay::Impl {
             close(serverFd);
             serverFd = -1;
         }
+        listening_ = false;  // port released; ~X11NativeDisplay waits on this
     }
 
     void pluginUILoop() {
