@@ -538,10 +538,10 @@ bool UacStream::start(int usbFd,
         minOutPacketFrames_ = maxOutPacketFrames_;
     }
 
-    // Ring target: blockFrames + 2 full URBs of playback frames so the 48-frame USB
-    // packet vs power-of-2 block beat pattern always retains >= 1 full URB of jitter margin.
+    // Ring target: blockFrames + 4 full URBs (~4ms) to absorb xHCI IN/OUT completion
+    // burst phase swing (~3.5-4ms on mobile SoCs) plus SCHED_OTHER wakeup jitter.
     uint32_t outFramesPerUrb = (sampleRate + 999u) / 1000u;
-    targetRingFrames_ = blockFrames + 2u * std::max(maxOutPacketFrames_, outFramesPerUrb);
+    targetRingFrames_ = blockFrames + 4u * std::max(maxOutPacketFrames_, outFramesPerUrb);
 
     // Size ring buffers with generous headroom (power-of-2 inside RingBuffer).
     size_t ringFramesCap = std::max<size_t>(4096, static_cast<size_t>(blockFrames) * 8);
@@ -778,21 +778,9 @@ void UacStream::refillPlaybackUrb(IsoUrb& iso) {
 
     // Unified always-on ring-fill servo around targetRingFrames_.
     // Gently nudges playback packet rate up when ring > target and down when ring < target.
+    // Note: overflow trimming runs AFTER Phase 5 finishes draining all reaped OUT URBs so we
+    // never discard buffered frames right before popping them on a multi-URB wake.
     uint32_t ringFrames = static_cast<uint32_t>(playbackRing_.available() / 2);
-
-    // Hard safety cap: if a massive scheduling stall caused excess frames to pile up,
-    // trim back to targetRingFrames_ so latency cannot stay permanently elevated.
-    uint32_t maxAllowedRing = targetRingFrames_ + status_.blockFrames * 4u;
-    if (ringFrames > maxAllowedRing) {
-        uint32_t toDrop = ringFrames - targetRingFrames_;
-        while (toDrop > 0) {
-            uint32_t chunk = std::min<uint32_t>(toDrop, static_cast<uint32_t>(encodeScratch_.size() / 2));
-            size_t dropped = playbackRing_.read(encodeScratch_.data(), static_cast<size_t>(chunk) * 2);
-            if (dropped == 0) break;
-            toDrop -= static_cast<uint32_t>(dropped / 2);
-        }
-        ringFrames = static_cast<uint32_t>(playbackRing_.available() / 2);
-    }
 
     int32_t errorFrames = static_cast<int32_t>(ringFrames) - static_cast<int32_t>(targetRingFrames_);
     // Smooth proportional servo (max +/- 0.5 frame per packet)
@@ -922,17 +910,24 @@ void UacStream::ioThreadFunc() {
     int64_t statsStartNs = nowNs();
     int64_t lastWakeNs = statsStartNs;
     int64_t maxWakeUs = 0;
+    int64_t maxWorkUs = 0;
     int64_t perfWindowMaxNs = 0;
     uint32_t perfWakeCounter = 0;
     uint32_t statInFrames = 0;
     uint32_t statOutFrames = 0;
     uint32_t statInErrs = 0;
+    uint32_t statOutErrs = 0;
     uint32_t statOutUnders = 0;
+    uint32_t statMaxNIn = 0;
+    uint32_t statMaxNOut = 0;
     int statLastInStatus = 0;
     uint32_t statRingMin = UINT32_MAX;
     uint32_t statRingMax = 0;
     const uint32_t inFrameBytes = captureAlt_.channels * captureAlt_.subslotBytes;
     const uint32_t outFrameBytes = playbackAlt_.channels * playbackAlt_.subslotBytes;
+    const uint32_t outFramesPerUrb = (status_.sampleRate + 999u) / 1000u;
+    const uint32_t maxAllowedRing = targetRingFrames_ +
+        std::max<uint32_t>(blockFrames * 4u, outUrbDepth_ * outFramesPerUrb * 2u);
 
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !disconnected_.load(std::memory_order_acquire)) {
@@ -1044,8 +1039,16 @@ void UacStream::ioThreadFunc() {
         }
 
         // Phase 5: Refill & resubmit Playback URBs.
+        if (nIn > statMaxNIn) statMaxNIn = static_cast<uint32_t>(nIn);
+        if (nOut > statMaxNOut) statMaxNOut = static_cast<uint32_t>(nOut);
         int32_t xrunsBeforeOut = xrunCount_.load(std::memory_order_relaxed);
         for (size_t i = 0; i < nOut; ++i) {
+            struct usbdevfs_urb* u = reapedOut[i]->urb();
+            for (uint32_t p = 0; p < reapedOut[i]->numPackets; ++p) {
+                if (u->iso_frame_desc[p].status != 0) {
+                    ++statOutErrs;
+                }
+            }
             refillPlaybackUrb(*reapedOut[i]);
             statOutFrames += static_cast<uint32_t>(reapedOut[i]->urb()->buffer_length) / outFrameBytes;
             uint32_t rf = static_cast<uint32_t>(playbackRing_.available() / 2);
@@ -1057,13 +1060,25 @@ void UacStream::ioThreadFunc() {
             statOutUnders += static_cast<uint32_t>(xrunsAfterOut - xrunsBeforeOut);
         }
 
+        // Post-refill overflow safety cap: only trim AFTER all reaped OUT URBs have drained.
+        uint32_t postRingFrames = static_cast<uint32_t>(playbackRing_.available() / 2);
+        if (postRingFrames > maxAllowedRing) {
+            uint32_t toDrop = postRingFrames - targetRingFrames_;
+            while (toDrop > 0) {
+                uint32_t chunk = std::min<uint32_t>(toDrop, static_cast<uint32_t>(encodeScratch_.size() / 2));
+                size_t dropped = playbackRing_.read(encodeScratch_.data(), static_cast<size_t>(chunk) * 2);
+                if (dropped == 0) break;
+                toDrop -= static_cast<uint32_t>(dropped / 2);
+            }
+        }
+
         // Report actual duration to ADPF every 16 wakes (~16 ms) so PowerHAL lifts
         // uclamp.min when wakeup/processing latency approaches or exceeds the 1 ms target.
+        int64_t workNs = nowNs() - wakeNs;
+        if (workNs / 1000 > maxWorkUs) maxWorkUs = workNs / 1000;
         if (perfSession && perfApi.reportDuration) {
-            int64_t workNs = nowNs() - wakeNs;
-            // Include excess wakeup delay above nominal 1 ms period so runqueue stalls boost uclamp.
             int64_t lateNs = std::max<int64_t>(0, (wakeGapUs * 1000LL) - kPerfTargetNs);
-            int64_t reportedNs = std::max<int64_t>(workNs + lateNs, 250'000LL);
+            int64_t reportedNs = std::max<int64_t>(workNs + lateNs, kPerfTargetNs);
             if (reportedNs > perfWindowMaxNs) perfWindowMaxNs = reportedNs;
             if (++perfWakeCounter >= 16) {
                 perfApi.reportDuration(perfSession, perfWindowMaxNs);
@@ -1081,20 +1096,25 @@ void UacStream::ioThreadFunc() {
 
         // Rate-limited 1-second diagnostics
         if (wakeNs - statsStartNs >= 1'000'000'000LL) {
-            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outUnder=%u maxWakeUs=%lld totalXruns=%d",
+            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outErr=%u outUnder=%u maxWakeUs=%lld maxWorkUs=%lld batch=[%u,%u] totalXruns=%d",
                  statInFrames, statOutFrames,
                  statRingMin == UINT32_MAX ? 0u : statRingMin, statRingMax, targetRingFrames_,
-                 statInErrs, statLastInStatus, statOutUnders,
-                 static_cast<long long>(maxWakeUs), xrunCount_.load(std::memory_order_relaxed));
+                 statInErrs, statLastInStatus, statOutErrs, statOutUnders,
+                 static_cast<long long>(maxWakeUs), static_cast<long long>(maxWorkUs),
+                 statMaxNIn, statMaxNOut, xrunCount_.load(std::memory_order_relaxed));
             statsStartNs = wakeNs;
             statInFrames = 0;
             statOutFrames = 0;
             statInErrs = 0;
+            statOutErrs = 0;
             statOutUnders = 0;
+            statMaxNIn = 0;
+            statMaxNOut = 0;
             statLastInStatus = 0;
             statRingMin = UINT32_MAX;
             statRingMax = 0;
             maxWakeUs = 0;
+            maxWorkUs = 0;
         }
     }
 
