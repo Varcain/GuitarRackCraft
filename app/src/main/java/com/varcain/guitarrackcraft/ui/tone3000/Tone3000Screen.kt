@@ -19,6 +19,10 @@
 
 package com.varcain.guitarrackcraft.ui.tone3000
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +43,8 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
@@ -50,9 +56,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -160,7 +168,7 @@ fun Tone3000Screen(
                         Text("TONE3000", fontWeight = FontWeight.Bold)
                         if (isAuthenticated) {
                             Text(
-                                text = user?.username ?: "Authenticated",
+                                text = user?.displayName() ?: "Signed in",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -174,23 +182,14 @@ fun Tone3000Screen(
                 },
                 actions = {
                     if (isAuthenticated) {
-                        IconButton(onClick = { viewModel.logout() }) {
-                            Icon(
-                                Icons.Default.ExitToApp,
-                                contentDescription = "Logout",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        AccountMenu(
+                            user = user,
+                            onOpenProfile = { context.openUrl(it) },
+                            onLogout = { viewModel.logout() }
+                        )
                     } else {
-                        FilledTonalButton(
-                            onClick = {
-                                Tone3000Auth.startLogin(context)
-                            },
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Login")
+                        TextButton(onClick = { Tone3000Auth.startLogin(context) }) {
+                            Text("Sign in")
                         }
                     }
                 },
@@ -644,6 +643,7 @@ fun Tone3000Screen(
                                 ToneFileUtils.isModelDownloaded(filesDir, tone, model)
                         ModelSelectionItem(
                             model = model,
+                            tone = tone,
                             isDownloaded = isDownloaded,
                             hasSourcePlugin = hasSourcePlugin,
                             onSelect = {
@@ -678,6 +678,7 @@ private fun FilterSection(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun ModelSelectionItem(
     model: Model,
+    tone: Tone,
     isDownloaded: Boolean = false,
     hasSourcePlugin: Boolean = false,
     onSelect: () -> Unit
@@ -711,7 +712,7 @@ private fun ModelSelectionItem(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    model.formatValue()?.let {
+                    model.formatValue(tone)?.let {
                         ToneBadge(
                             text = Platform.fromString(it),
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -851,12 +852,7 @@ fun ToneItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = tone.user?.username ?: "Unknown",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+                CreatorLine(user = tone.user, avatarSize = 18.dp, style = MaterialTheme.typography.bodySmall)
 
                 Spacer(modifier = Modifier.weight(1f))
 
@@ -873,7 +869,7 @@ fun ToneItem(
                         )
                     }
                     Text(
-                        text = "${tone.modelCountFor(architecture)} models",
+                        text = tone.fileCountLabel(architecture),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -912,5 +908,104 @@ fun ToneBadge(text: String, containerColor: Color, contentColor: Color) {
             fontWeight = FontWeight.Medium,
             color = contentColor
         )
+    }
+}
+
+@Composable
+private fun AccountMenu(user: User?, onOpenProfile: (String) -> Unit, onLogout: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            CreatorAvatar(url = user?.avatar_url, size = 32.dp)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Text(
+                text = user?.let { "Signed in as ${it.displayName()}" } ?: "Signed in",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            user?.url?.let { url ->
+                DropdownMenuItem(
+                    text = { Text("Your TONE3000 profile") },
+                    leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onOpenProfile(url)
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Log out") },
+                leadingIcon = { Icon(Icons.Default.ExitToApp, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onLogout()
+                }
+            )
+        }
+    }
+}
+
+/** A user's avatar, or a placeholder when they have none. */
+@Composable
+fun CreatorAvatar(url: String?, size: Dp) {
+    if (url != null) {
+        AsyncImage(
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(url)
+                .size(128, 128)
+                .crossfade(true)
+                .build(),
+            contentDescription = null,
+            modifier = Modifier.size(size).clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(size)) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Default.Person,
+                    contentDescription = null,
+                    modifier = Modifier.size(size * 0.6f),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+    }
+}
+
+/** Creator attribution: avatar, display name (or username), verified mark. */
+@Composable
+fun CreatorLine(user: EmbeddedUser?, avatarSize: Dp, style: TextStyle) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CreatorAvatar(url = user?.avatar_url, size = avatarSize)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = user?.displayName() ?: "Unknown",
+            style = style,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (user?.is_verified == true) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                Icons.Default.Verified,
+                contentDescription = "Verified creator",
+                modifier = Modifier.size(avatarSize * 0.8f),
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+/** Open a TONE3000 page in the browser. */
+fun Context.openUrl(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(this, "No browser to open $url", Toast.LENGTH_LONG).show()
     }
 }

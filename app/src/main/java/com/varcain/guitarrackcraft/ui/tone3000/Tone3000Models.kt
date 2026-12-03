@@ -52,9 +52,22 @@ data class Tone(
     val a2_models_count: Int = 0,
     val irs_count: Int = 0,
     val custom_models_count: Int = 0,
-    val tags: List<Tag>? = null
+    val tags: List<Tag>? = null,
+    /** Make and model of the captured gear, e.g. "Fender Twin Reverb". */
+    val makes: List<Tag>? = null,
+    /** Whether the signed-in user has favorited this tone. */
+    val is_favorite: Boolean = false
 ) : Serializable {
     fun formatValue(): String? = format ?: platform
+
+    fun isIr(): Boolean = formatValue().equals("ir", ignoreCase = true)
+
+    /** "1 model", "12 models", "3 IRs": IR tones count their files in irs_count. */
+    fun fileCountLabel(architecture: Architecture?): String {
+        val count = if (isIr()) irs_count.takeIf { it > 0 } ?: models_count else modelCountFor(architecture)
+        val noun = if (isIr()) "IR" else "model"
+        return if (count == 1) "1 $noun" else "$count ${noun}s"
+    }
 
     fun modelCountFor(architecture: Architecture?): Int = when (architecture) {
         Architecture.A1 -> a1_models_count.takeIf { it > 0 } ?: models_count
@@ -70,9 +83,14 @@ data class Tone(
 data class EmbeddedUser(
     val id: String,
     val username: String,
+    /** Only ever set for verified creators. */
+    val display_name: String? = null,
+    val is_verified: Boolean = false,
     val avatar_url: String? = null,
     val url: String
-) : Serializable
+) : Serializable {
+    fun displayName(): String = display_name ?: username
+}
 
 data class Tag(
     val id: String? = null,
@@ -95,10 +113,13 @@ data class PublicTag(
 data class User(
     val id: String,
     val username: String,
+    val display_name: String? = null,
     val bio: String? = null,
     val avatar_url: String? = null,
     val url: String
-) : Serializable
+) : Serializable {
+    fun displayName(): String = display_name ?: username
+}
 
 data class Model(
     val id: String,

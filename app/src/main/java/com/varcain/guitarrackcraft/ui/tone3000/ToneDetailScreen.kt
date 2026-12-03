@@ -23,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -31,6 +30,8 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Person
@@ -49,8 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import java.text.NumberFormat
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ToneDetailScreen(
     toneId: String,
@@ -200,6 +202,27 @@ fun ToneDetailScreen(
                                 )
                             }
 
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                            ) {
+                                IconButton(onClick = { viewModel.toggleFavorite() }) {
+                                    Icon(
+                                        if (currentTone.is_favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = if (currentTone.is_favorite) "Remove from favorites" else "Add to favorites",
+                                        tint = if (currentTone.is_favorite) Color(0xFFFF5A79) else Color.White
+                                    )
+                                }
+                                IconButton(onClick = { context.openUrl(currentTone.url) }) {
+                                    Icon(
+                                        Icons.Default.OpenInNew,
+                                        contentDescription = "Open on TONE3000",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+
                             // Title overlaid at bottom
                             Column(
                                 modifier = Modifier
@@ -222,44 +245,17 @@ fun ToneDetailScreen(
                             modifier = Modifier.padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Author row
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val avatarUrl = currentTone.user?.avatar_url
-                                if (avatarUrl != null) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(avatarUrl)
-                                            .size(64, 64)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Default.Person,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
+                            CreatorLine(
+                                user = currentTone.user,
+                                avatarSize = 24.dp,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+
+                            currentTone.makes?.takeIf { it.isNotEmpty() }?.let { makes ->
                                 Text(
-                                    text = currentTone.user?.username ?: "Unknown",
+                                    text = makes.joinToString(", ") { it.name },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
 
@@ -300,17 +296,17 @@ fun ToneDetailScreen(
                         ) {
                             StatItem(
                                 icon = Icons.Default.Layers,
-                                value = "${currentTone.modelCountFor(Architecture.fromValue(architecture))}",
-                                label = "Models"
+                                value = currentTone.fileCountLabel(Architecture.fromValue(architecture)).substringBefore(' '),
+                                label = if (currentTone.isIr()) "IRs" else "Models"
                             )
                             StatItem(
                                 icon = Icons.Default.CloudDownload,
-                                value = "${currentTone.downloads_count}",
+                                value = NumberFormat.getIntegerInstance().format(currentTone.downloads_count),
                                 label = "Downloads"
                             )
                             StatItem(
                                 icon = Icons.Default.Favorite,
-                                value = "${currentTone.favorites_count}",
+                                value = NumberFormat.getIntegerInstance().format(currentTone.favorites_count),
                                 label = "Favorites"
                             )
                         }
@@ -344,10 +340,28 @@ fun ToneDetailScreen(
                         }
                     }
 
+                    currentTone.tags?.takeIf { it.isNotEmpty() }?.let { tags ->
+                        item {
+                            FlowRow(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                tags.forEach { tag ->
+                                    ToneBadge(
+                                        text = tag.name,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Models header
                     item {
                         Text(
-                            text = "Available Models",
+                            text = if (currentTone.isIr()) "IRs" else "Models",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
@@ -411,6 +425,7 @@ fun ToneDetailScreen(
                                     ToneFileUtils.isModelDownloaded(filesDir, currentTone, model)
                             ModelItem(
                                 model = model,
+                                tone = currentTone,
                                 isDownloaded = isDownloaded,
                                 hasSourcePlugin = hasSourcePlugin,
                                 onDownload = {
@@ -459,6 +474,7 @@ private fun StatItem(icon: ImageVector, value: String, label: String) {
 @Composable
 fun ModelItem(
     model: Model,
+    tone: Tone,
     isDownloaded: Boolean = false,
     hasSourcePlugin: Boolean = false,
     onDownload: () -> Unit
@@ -493,7 +509,7 @@ fun ModelItem(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    model.formatValue()?.let {
+                    model.formatValue(tone)?.let {
                         ToneBadge(
                             text = Platform.fromString(it),
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,

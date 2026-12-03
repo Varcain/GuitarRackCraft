@@ -26,6 +26,7 @@ import com.google.gson.reflect.TypeToken
 import com.varcain.guitarrackcraft.BuildConfig
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 class ApiException(val code: Int, val errorBody: String?) : Exception("API Error $code: $errorBody") {
@@ -360,6 +361,26 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                 throw ApiException(response.code, responseBody)
             }
             return parseResource(responseBody, Tone::class.java)
+        }
+    }
+
+    /** PUT or DELETE /tones/{id}/favorite; both are idempotent. */
+    @Throws(ApiException::class, IOException::class)
+    fun setFavorite(toneId: String, favorite: Boolean) {
+        val url = baseUrl.toHttpUrlOrNull()!!.newBuilder()
+            .addPathSegment("tones")
+            .addPathSegment(toneId)
+            .addPathSegment("favorite")
+            .build()
+        val request = Request.Builder().url(url).apply {
+            if (favorite) put(ByteArray(0).toRequestBody()) else delete()
+        }.build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val responseBody = response.body?.string()
+                Log.e(tag, "setFavorite failed: ${response.code} - $responseBody")
+                throw ApiException(response.code, responseBody)
+            }
         }
     }
 

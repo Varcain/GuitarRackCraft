@@ -118,6 +118,25 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** Favorite or unfavorite the tone on TONE3000, showing the change at once. */
+    fun toggleFavorite() {
+        val tone = _tone.value ?: return
+        val favorite = !tone.is_favorite
+        val delta = if (favorite) 1 else -1
+        _tone.value = tone.copy(is_favorite = favorite, favorites_count = (tone.favorites_count + delta).coerceAtLeast(0))
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.setFavorite(tone.id, favorite) }
+            } catch (e: Exception) {
+                _tone.value = _tone.value?.copy(is_favorite = tone.is_favorite, favorites_count = tone.favorites_count)
+                _downloadStatus.emit(
+                    if (e is ApiException && e.code == 403) "Only public tones can be favorited"
+                    else "Couldn't update favorites: ${e.tone3000Message()}"
+                )
+            }
+        }
+    }
+
     fun downloadModel(tone: Tone, model: Model) {
         viewModelScope.launch {
             _isLoading.value = true
