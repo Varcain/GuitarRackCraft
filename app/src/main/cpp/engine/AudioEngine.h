@@ -241,6 +241,8 @@ private:
     uint64_t vstLastSampleNs_{0};
     /** Accumulated frames since last /proc sample (~1 Hz regardless of block size). */
     uint32_t vstSampleFrames_{0};
+    /** Accumulated frames since last 1 Hz peak/xrun debug log (avoids per-block steady_clock calls). */
+    uint32_t debugLogFrames_{0};
 
     static constexpr float kClippingThreshold = 0.99f;
     static constexpr float kPeakDecay = 0.95f;

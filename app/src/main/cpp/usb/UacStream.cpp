@@ -86,7 +86,9 @@ const PerfHintApi& getPerfHintApi() {
     return api;
 }
 
-// Keep the RT thread off the slowest little-core cluster on heterogeneous SoCs.
+// Pin the RT thread to the top 2 highest-clocked cores on heterogeneous SoCs.
+// Limiting to 2 big/prime cores avoids cross-cluster migrations and cold C-state wakes
+// while still giving the scheduler a second core if the prime core is preempted.
 unsigned long pinToFastCores() {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     int count = (n > 0 && n <= 64) ? static_cast<int>(n) : 0;
@@ -111,13 +113,24 @@ unsigned long pinToFastCores() {
     }
     if (highest <= 0 || lowest >= highest) return 0;
 
+    // Pick the 2 fastest cores (tie-break toward higher core indices, typically big/prime).
+    int order[64];
+    for (int i = 0; i < count; ++i) order[i] = i;
+    std::sort(order, order + count, [&](int a, int b) {
+        if (maxFreq[a] != maxFreq[b]) return maxFreq[a] > maxFreq[b];
+        return a > b;
+    });
+
     cpu_set_t set;
     CPU_ZERO(&set);
     unsigned long mask = 0;
-    for (int i = 0; i < count; ++i) {
-        if (maxFreq[i] > lowest) {
-            CPU_SET(i, &set);
-            if (i < 64) mask |= (1UL << i);
+    int picked = 0;
+    for (int k = 0; k < count && picked < 2; ++k) {
+        int cpu = order[k];
+        if (maxFreq[cpu] > lowest) {
+            CPU_SET(cpu, &set);
+            if (cpu < 64) mask |= (1UL << cpu);
+            ++picked;
         }
     }
     if (mask == 0) return 0;
@@ -516,12 +529,16 @@ bool UacStream::start(int usbFd,
 
     uint32_t inPps = uacPacketsPerSecond(captureAlt_.interval, highSpeed);
     outPps_ = uacPacketsPerSecond(playbackAlt_.interval, highSpeed);
-    inPacketsPerUrb_ = std::max(1u, inPps / 1000u);
-    outPacketsPerUrb_ = std::max(1u, outPps_ / 1000u);
+    // Use 0.5 ms URBs on High-Speed UAC2 interfaces at small block sizes (<= 32f);
+    // Full-Speed UAC1 stays at its 1.0 ms USB frame floor.
+    uint32_t targetUrbsPerSec = (highSpeed && blockFrames <= 32) ? 2000u : 1000u;
+    inPacketsPerUrb_ = std::max(1u, inPps / targetUrbsPerSec);
+    outPacketsPerUrb_ = std::max(1u, outPps_ / targetUrbsPerSec);
 
     // Scale USB OUT queue depth with user's Buffer Size when outUrbDepth == 0
     // so small buffer sizes genuinely cut USB pipeline latency while large buffers add headroom.
-    uint32_t autoOutDepth = (blockFrames <= 16) ? 3u
+    uint32_t autoOutDepth = (blockFrames <= 16) ? 2u
+                          : (blockFrames <= 32) ? 3u
                           : (blockFrames <= 64) ? 4u
                                                 : 6u;
     outUrbDepth_ = (config.outUrbDepth > 0)
@@ -546,12 +563,15 @@ bool UacStream::start(int usbFd,
         minOutPacketFrames_ = maxOutPacketFrames_;
     }
 
-    // Ring target scaled to blockFrames: after fixing post-refill trimming, observed
-    // downward excursion is ~1-1.35 ms (~52-65 frames @ 48 kHz), so 1.5-2.5 URBs
-    // above blockFrames preserves safety margin without bloating latency at 16/32f.
-    uint32_t outFramesPerUrb = (sampleRate + 999u) / 1000u;
+    // Ring target scaled to blockFrames & actual URB duration:
+    // At exact-divisor block=16 (48/16=3), zero capture remainder lets us target 1 URB (~1ms)
+    // above blockFrames; larger blocks use 1.5-2.5 URBs.
+    uint32_t outUrbsPerSec = std::max(1u, outPps_ / outPacketsPerUrb_);
+    uint32_t outFramesPerUrb = (sampleRate + outUrbsPerSec - 1u) / outUrbsPerSec;
     uint32_t urbUnit = std::max(maxOutPacketFrames_, outFramesPerUrb);
-    uint32_t extraRing = (blockFrames <= 16) ? (urbUnit * 3u) / 2u
+    uint32_t extraRing = (blockFrames <= 16)
+                             ? ((outFramesPerUrb % blockFrames == 0) ? urbUnit : (urbUnit * 3u) / 2u)
+                       : (blockFrames <= 32) ? (urbUnit * 3u) / 2u
                        : (blockFrames <= 64) ? (urbUnit * 2u)
                                              : (urbUnit * 5u) / 2u;
     targetRingFrames_ = blockFrames + extraRing;
@@ -938,9 +958,13 @@ void UacStream::ioThreadFunc() {
     uint32_t statRingMax = 0;
     const uint32_t inFrameBytes = captureAlt_.channels * captureAlt_.subslotBytes;
     const uint32_t outFrameBytes = playbackAlt_.channels * playbackAlt_.subslotBytes;
-    const uint32_t outFramesPerUrb = (status_.sampleRate + 999u) / 1000u;
+    const uint32_t inPps = uacPacketsPerSecond(captureAlt_.interval, status_.highSpeed);
+    const double inUrbMs = (static_cast<double>(inPacketsPerUrb_) * 1000.0) / static_cast<double>(inPps);
+    const double outUrbMs = (static_cast<double>(outPacketsPerUrb_) * 1000.0) / static_cast<double>(outPps_);
+    const uint32_t outUrbsPerSec = std::max(1u, outPps_ / outPacketsPerUrb_);
+    const uint32_t outFramesPerUrb = (status_.sampleRate + outUrbsPerSec - 1u) / outUrbsPerSec;
     const uint32_t maxAllowedRing = targetRingFrames_ +
-        std::max<uint32_t>(blockFrames * 4u, outUrbDepth_ * outFramesPerUrb * 2u);
+        std::max<uint32_t>(blockFrames * 2u, outFramesPerUrb * 2u);
 
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !disconnected_.load(std::memory_order_acquire)) {
@@ -1101,8 +1125,7 @@ void UacStream::ioThreadFunc() {
         }
 
         // Update atomic latency estimate (ms).
-        double inUrbMs = 1.0;
-        double outUrbsMs = static_cast<double>(outUrbDepth_);
+        double outUrbsMs = static_cast<double>(outUrbDepth_) * outUrbMs;
         double ringMs = (static_cast<double>(playbackRing_.available() / 2) / sampleRateD) * 1000.0;
         double blockMs = (static_cast<double>(blockFrames) / sampleRateD) * 1000.0;
         latencyMs_.store(inUrbMs + blockMs + ringMs + outUrbsMs, std::memory_order_relaxed);

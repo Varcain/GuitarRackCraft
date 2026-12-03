@@ -75,6 +75,7 @@ bool AudioEngine::start(float sampleRate, int32_t inputDeviceId,
     // so convolver plugins configure their partition size correctly
     LOGI("Using callback frame count: %u (power-of-2)", callbackFrameCount_);
     vstSampleFrames_ = 0;
+    debugLogFrames_ = 0;
     chain_.setSampleRate(sampleRate_, callbackFrameCount_);
     chain_.activate();
 
@@ -128,6 +129,7 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
     outputBufferLeft_.assign(callbackFrameCount_, 0.0f);
     outputBufferRight_.assign(callbackFrameCount_, 0.0f);
     vstSampleFrames_ = 0;
+    debugLogFrames_ = 0;
 
     uacStream_ = std::move(stream);
 
@@ -413,23 +415,6 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     inputPeakLevel_.store(inputPeakHold_);
     if (inputClip) inputClipping_.store(true);
 
-    // Rate-limited debug: input source and level (once per second)
-    {
-        static auto lastLog = std::chrono::steady_clock::now();
-        auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration<double>(now - lastLog).count() >= 1.0) {
-            lastLog = now;
-            if (uacStream_) {
-                LOGI("processAudioBlock: source=%s numFrames=%d inputPeak=%.4f uacXruns=%d vstUnder=%d",
-                     useWav ? "WAV" : "UAC", numFrames, inputPeak,
-                     uacStream_->getXRunCount(), vstUnderruns_.load());
-            } else {
-                LOGI("processAudioBlock: source=%s numFrames=%d inputPeak=%.4f",
-                     useWav ? "WAV" : "mic", numFrames, inputPeak);
-            }
-        }
-    }
-
     // Set up input pointers (mono guitar input -> stereo)
     inputPtrs_[0] = activeInput;
     inputPtrs_[1] = activeInput;
@@ -527,13 +512,18 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
         recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
     }
 
-    // Rate-limited debug: output level (once per second)
-    {
-        static auto lastLogOut = std::chrono::steady_clock::now();
-        auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration<double>(now - lastLogOut).count() >= 1.0) {
-            lastLogOut = now;
-            LOGI("processAudioBlock: outputPeak=%.4f", outputPeak);
+    // Rate-limited debug: input/output levels (once per second by frame count, zero clock syscalls)
+    debugLogFrames_ += static_cast<uint32_t>(numFrames);
+    uint32_t logInterval = sampleRate_ > 0.0f ? static_cast<uint32_t>(sampleRate_) : 48000u;
+    if (debugLogFrames_ >= logInterval) {
+        debugLogFrames_ = 0;
+        if (uacStream_) {
+            LOGI("processAudioBlock: source=%s numFrames=%d inPeak=%.4f outPeak=%.4f uacXruns=%d vstUnder=%d",
+                 useWav ? "WAV" : "UAC", numFrames, inputPeak, outputPeak,
+                 uacStream_->getXRunCount(), vstUnderruns_.load());
+        } else {
+            LOGI("processAudioBlock: source=%s numFrames=%d inPeak=%.4f outPeak=%.4f",
+                 useWav ? "WAV" : "mic", numFrames, inputPeak, outputPeak);
         }
     }
 }
