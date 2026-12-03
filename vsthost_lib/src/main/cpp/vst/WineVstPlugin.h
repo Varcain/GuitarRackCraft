@@ -73,6 +73,9 @@ private:
     std::string nativeLibDir_;
     std::string winePrefix_;
     int displayNumber_ = -1;
+    // Host<->guest IPC files, unique to this instance (see the constructor).
+    std::string shmPath_;
+    std::string pickerPath_;
 
     float sampleRate_ = 48000.0f;
     uint32_t bufferSize_ = 0;

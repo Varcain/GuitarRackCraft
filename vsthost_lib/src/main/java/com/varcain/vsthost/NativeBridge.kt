@@ -160,9 +160,10 @@ object NativeBridge {
 
     // ── Health / diagnostics ─────────────────────────────────────────────
     /** Read the health fields out of a plugin's VstpocShared mmap file at
-     *  [shmPath] (typically `<filesDir>/tmp/vst_shm_v<uuid>.dat`). Works
-     *  live AND post-mortem — the file persists after the wine subprocess
-     *  exits. Returns the raw long[] (see index layout in jni_runtime.cpp's
+     *  [shmPath] (typically `<filesDir>/tmp/vst_shm_v<uuid>_<display>.dat`).
+     *  Works live AND post-mortem — the file persists after the wine
+     *  subprocess exits, until the plugin instance is removed. Returns the
+     *  raw long[] (see index layout in jni_runtime.cpp's
      *  nativeReadPluginHealth) or null if the file can't be read.
      *
      *  Prefer [getPluginHealth] which unpacks this into [PluginHealth]. */
@@ -170,10 +171,11 @@ object NativeBridge {
 
     /** Read + decode a plugin's health snapshot. [filesDir] is the app's
      *  filesDir absolute path, [uuid] the imported-VST uuid (registry.json
-     *  key). Returns null if the plugin was never activated (no shm file)
-     *  or the read failed. */
-    fun getPluginHealth(filesDir: String, uuid: String): PluginHealth? {
-        val shmPath = "$filesDir/tmp/vst_shm_v$uuid.dat"
+     *  key), [displayNumber] the instance's X11 display number (the shm
+     *  file is per instance). Returns null if the plugin was never
+     *  activated (no shm file) or the read failed. */
+    fun getPluginHealth(filesDir: String, uuid: String, displayNumber: Int): PluginHealth? {
+        val shmPath = "$filesDir/tmp/vst_shm_v${uuid}_$displayNumber.dat"
         val v = nativeReadPluginHealth(shmPath) ?: return null
         if (v.size < 13) return null
         return PluginHealth(

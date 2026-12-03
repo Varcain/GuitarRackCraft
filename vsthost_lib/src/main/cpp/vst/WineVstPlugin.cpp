@@ -123,7 +123,17 @@ WineVstPlugin::WineVstPlugin(RegistryEntry entry,
       wineRoot_(std::move(wineRoot)),
       assetsDir_(std::move(assetsDir)),
       nativeLibDir_(std::move(nativeLibDir)),
-      displayNumber_(displayNumber) {}
+      displayNumber_(displayNumber) {
+    // Per-instance shm + picker files: uuid plus the display number, which
+    // VstFactory never reuses within a process. Keying them by uuid alone
+    // let two instances of one plugin share them - a preset load activates
+    // the new instance while the removed one is still shutting down on the
+    // chain's teardown thread, and the old instance's stop_flag then landed
+    // in the new guest's ring and shut it down at startup.
+    const std::string key = entry_.uuid + "_" + std::to_string(displayNumber_);
+    shmPath_    = filesDir_ + "/tmp/vst_shm_v" + key + ".dat";
+    pickerPath_ = filesDir_ + "/tmp/vst_picker_v" + key + ".dat";
+}
 
 WineVstPlugin::~WineVstPlugin() {
     if (active_.load()) deactivate();
@@ -144,6 +154,10 @@ WineVstPlugin::~WineVstPlugin() {
      * would freeze on its last frame while touches still reach wine. The
      * next guest reconnects to the running server instead. */
     guitarrackcraft::destroyX11Display(displayNumber_);
+    // Kept across deactivate/activate (the same instance reuses them);
+    // nothing else opens this instance's files once it is gone.
+    ::unlink(shmPath_.c_str());
+    ::unlink(pickerPath_.c_str());
 }
 
 void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
@@ -152,22 +166,17 @@ void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
     bufferSize_ = bufferSize ? bufferSize : 1024;
     interleaved_.assign(static_cast<size_t>(bufferSize_) * 2, 0.0f);
 
-    // Per-plugin shm + picker files. Naming matches vstpoc convention so
-    // wine-side env vars + tmpfs lookups behave the same. The "_v" + uuid
-    // suffix keeps multiple VstFactory plugins from colliding.
-    const std::string tmpDir     = filesDir_ + "/tmp";
-    ::mkdir(tmpDir.c_str(), 0700);  // idempotent — ignore EEXIST
-    const std::string shmPath    = tmpDir + "/vst_shm_v" + entry_.uuid + ".dat";
-    const std::string pickerPath = tmpDir + "/vst_picker_v" + entry_.uuid + ".dat";
+    // Per-instance shm + picker files (paths set in the constructor).
+    ::mkdir((filesDir_ + "/tmp").c_str(), 0700);  // idempotent — ignore EEXIST
 
-    ring_ = std::make_unique<SharedRing>(shmPath);
+    ring_ = std::make_unique<SharedRing>(shmPath_);
     if (!ring_->valid()) {
         LOGE("WineVstPlugin[%s]: shared ring at %s invalid",
-             entry_.displayName.c_str(), shmPath.c_str());
+             entry_.displayName.c_str(), shmPath_.c_str());
         ring_.reset();
         return;
     }
-    picker_ = std::make_unique<PickerChannel>(pickerPath);
+    picker_ = std::make_unique<PickerChannel>(pickerPath_);
     if (!picker_->valid()) {
         LOGW("WineVstPlugin[%s]: picker channel invalid; native picker disabled",
              entry_.displayName.c_str());
@@ -190,8 +199,8 @@ void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
     cfg.winePrefix        = winePrefix_;
     // Use the 64-bit host for x86_64 PE plugins, 32-bit host otherwise.
     cfg.primaryExe        = assetsDir_ + (entry_.is64Bit ? "/vst_host.exe" : "/vst_host_x86.exe");
-    cfg.shmPath           = shmPath;
-    if (picker_) cfg.pickerShmPath = pickerPath;
+    cfg.shmPath           = shmPath_;
+    if (picker_) cfg.pickerShmPath = pickerPath_;
     cfg.pluginPaths       = { entry_.dllPath };
     cfg.logSuffix         = "v" + entry_.uuid;
 

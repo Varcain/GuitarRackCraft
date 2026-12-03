@@ -358,9 +358,10 @@ Java_com_varcain_vsthost_NativeBridge_nativeKillInstaller(
 // Read the health/diagnostics fields out of a plugin's VstpocShared mmap
 // file WITHOUT going through the live SharedRing (which is owned by the
 // :app-side WineVstPlugin and not reachable from here). The shm file at
-// <filesDir>/tmp/vst_shm_v<uuid>.dat persists after the wine subprocess
-// exits, so this works both live (running plugin) and post-mortem
-// (crashed/closed plugin) — the debugging-infra use case.
+// <filesDir>/tmp/vst_shm_v<uuid>_<display>.dat persists after the wine
+// subprocess exits (until the plugin instance is removed), so this works
+// both live (running plugin) and post-mortem (crashed/closed plugin) — the
+// debugging-infra use case.
 //
 // Returns a long[] of the health fields in a fixed order, or null if the
 // file can't be read. The Kotlin side (NativeBridge.getPluginHealth)
