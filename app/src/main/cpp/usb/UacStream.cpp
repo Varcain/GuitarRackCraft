@@ -22,6 +22,7 @@
 #include "utils/ThreadUtils.h"
 
 #include <android/log.h>
+#include <oboe/Oboe.h>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -212,6 +213,31 @@ struct UacStream::IsoUrb {
     struct usbdevfs_urb* urb() {
         return reinterpret_cast<struct usbdevfs_urb*>(urbStorage.data());
     }
+};
+
+// Untrusted apps get EPERM from sched_setscheduler(SCHED_FIFO), so a plain thread stays SCHED_OTHER
+// and the scheduler lets UI/RenderThread/GC preempt it for several ms, which drains the OUT URB queue.
+// audioserver does promote the data callback thread of a low-latency output stream to SCHED_FIFO,
+// so a silent stream lends us that thread: its first callback runs ioThreadFunc() until stop().
+struct UacStream::RtThreadDonor : oboe::AudioStreamDataCallback, oboe::AudioStreamErrorCallback {
+    explicit RtThreadDonor(UacStream& s) : owner(s) {}
+
+    oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream, void* audioData,
+                                          int32_t numFrames) override {
+        std::memset(audioData, 0, static_cast<size_t>(numFrames) * stream->getBytesPerFrame());
+        if (!owner.loopClaimed_.exchange(true, std::memory_order_acq_rel)) {
+            owner.ioThreadFunc();
+        }
+        // Keep emitting silence until stop() closes the stream. Returning Stop would make Oboe
+        // (API <= 30) stop the stream from a detached thread that can outlive close().
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    // The callback thread may still be inside ioThreadFunc(): never let Oboe stop/close the
+    // stream on a disconnect. UacStream::stop() closes it once the loop has returned.
+    bool onError(oboe::AudioStream*, oboe::Result) override { return true; }
+
+    UacStream& owner;
 };
 
 UacStream::UacStream() = default;
@@ -636,14 +662,66 @@ bool UacStream::start(int usbFd,
 
     stopRequested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
-    ioThread_ = std::thread(&UacStream::ioThreadFunc, this);
+    if (!startOnRtAudioThread()) {
+        ioThread_ = std::thread(&UacStream::ioThreadFunc, this);
+    }
     return true;
+}
+
+bool UacStream::startOnRtAudioThread() {
+    loopClaimed_.store(false, std::memory_order_release);
+    rtDonor_ = std::make_shared<RtThreadDonor>(*this);
+
+    oboe::AudioStreamBuilder builder;
+    builder.setDirection(oboe::Direction::Output)
+        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setSharingMode(oboe::SharingMode::Shared)  // an exclusive MMAP stream would replay stale data
+        ->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(oboe::ChannelCount::Mono)
+        ->setDataCallback(rtDonor_)
+        ->setErrorCallback(rtDonor_);
+    oboe::Result r = builder.openStream(rtDonorStream_);
+    if (r == oboe::Result::OK) {
+        r = rtDonorStream_->requestStart();
+    }
+    if (r != oboe::Result::OK) {
+        LOGW("RT donor stream failed (%s), running UAC loop on a normal thread", oboe::convertToText(r));
+        closeRtDonor();
+        return false;
+    }
+
+    // The first callback arrives within a few ms. If it does not, claim the loop here so a late
+    // callback cannot run it too, and fall back to a normal thread.
+    for (int i = 0; i < 30 && !loopClaimed_.load(std::memory_order_acquire); ++i) {
+        usleep(10'000);
+    }
+    if (!loopClaimed_.exchange(true, std::memory_order_acq_rel)) {
+        LOGW("RT donor stream never called back, running UAC loop on a normal thread");
+        closeRtDonor();
+        return false;
+    }
+    return true;
+}
+
+void UacStream::closeRtDonor() {
+    if (rtDonorStream_) {
+        rtDonorStream_->close();
+        rtDonorStream_.reset();
+    }
+    rtDonor_.reset();
 }
 
 void UacStream::stop() {
     stopRequested_.store(true, std::memory_order_release);
     if (ioThread_.joinable()) {
         ioThread_.join();
+    }
+    if (rtDonorStream_) {
+        // ioThreadFunc() runs on the donor's callback thread and clears running_ as its last step.
+        while (running_.load(std::memory_order_acquire)) {
+            usleep(1000);
+        }
+        closeRtDonor();
     }
     running_.store(false, std::memory_order_release);
 
@@ -872,6 +950,13 @@ void UacStream::ioThreadFunc() {
     const long tid = getTid();
     if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), -19) != 0) {
         LOGW("setpriority(-19) failed: errno=%d", errno);
+    }
+    {
+        struct sched_param sp{};
+        sched_getparam(0, &sp);
+        const int policy = sched_getscheduler(0) & ~SCHED_RESET_ON_FORK;
+        LOGI("grc-uac-rt tid=%ld sched=%s rtprio=%d", tid,
+             policy == SCHED_FIFO ? "FIFO" : policy == SCHED_RR ? "RR" : "OTHER", sp.sched_priority);
     }
 
     // Create ADPF PerformanceHint session (API 33+) so Android lifts uclamp.min
@@ -1243,9 +1328,10 @@ void UacStream::ioThreadFunc() {
         perfSession = nullptr;
     }
 
-    running_.store(false, std::memory_order_release);
     LOGI("UAC RT thread exited (disconnected=%d xruns=%d)",
          disconnected_.load() ? 1 : 0, xrunCount_.load());
+    // Last access to *this on the donor path: stop() may tear down state as soon as this is seen.
+    running_.store(false, std::memory_order_release);
 }
 
 } // namespace guitarrackcraft

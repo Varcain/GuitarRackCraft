@@ -30,6 +30,8 @@
 #include <thread>
 #include <vector>
 
+namespace oboe { class AudioStream; }
+
 namespace guitarrackcraft {
 
 using UacAudioCallback = std::function<void(const float* inMono,
@@ -92,7 +94,10 @@ public:
 
 private:
     struct IsoUrb;
+    struct RtThreadDonor;
 
+    bool startOnRtAudioThread();
+    void closeRtDonor();
     void ioThreadFunc();
     bool negotiateUac2SampleRate(const UacDeviceConfig& devCfg, uint32_t requested, uint32_t& outRate);
     bool negotiateUac1SampleRate(const UacDeviceConfig& devCfg, uint32_t requested, uint32_t& outRate);
@@ -152,6 +157,11 @@ private:
     std::atomic<double> latencyMs_{0.0};
     std::atomic<int32_t> xrunCount_{0};
 
+    // ioThreadFunc() runs on the SCHED_FIFO callback thread of rtDonorStream_ when audioserver
+    // grants one, otherwise on ioThread_ (SCHED_OTHER, nice -19).
+    std::shared_ptr<RtThreadDonor> rtDonor_;
+    std::shared_ptr<oboe::AudioStream> rtDonorStream_;
+    std::atomic<bool> loopClaimed_{false};
     std::thread ioThread_;
 };
 
