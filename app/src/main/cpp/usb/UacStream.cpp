@@ -170,9 +170,9 @@ uint32_t readU24LE(const uint8_t* p) {
 }
 
 uint32_t roundToPowerOf2(uint32_t v) {
-    if (v < 16) return 16;
+    if (v < 4) return 4;
     if (v > 1024) return 1024;
-    uint32_t po2 = 16;
+    uint32_t po2 = 4;
     while (po2 < v && po2 < 1024) po2 <<= 1;
     return po2;
 }

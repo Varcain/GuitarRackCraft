@@ -40,6 +40,8 @@ object AudioSettingsManager {
 
     val BUFFER_SIZE_OPTIONS = listOf(
         0 to "Auto",
+        4 to "4",
+        8 to "8",
         16 to "16",
         32 to "32",
         64 to "64",
