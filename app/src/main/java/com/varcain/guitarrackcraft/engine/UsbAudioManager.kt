@@ -30,12 +30,15 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.pow
 
 data class UsbAudioDeviceInfo(
     val deviceId: Int,
@@ -435,5 +438,48 @@ object UsbAudioManager {
         } else {
             intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
         }
+    }
+
+    /**
+     * Map Android's STREAM_MUSIC media volume (0..max + mute) to a perceptual linear gain (0..1)
+     * so hardware volume buttons control Direct USB Audio output naturally.
+     */
+    fun computeSystemMediaGain(context: Context): Float {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 1.0f
+        if (am.isStreamMute(AudioManager.STREAM_MUSIC)) return 0.0f
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (maxVol <= 0) return 1.0f
+        val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            am.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+        } else {
+            0
+        }
+        val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (vol <= minVol) return 0.0f
+        if (vol >= maxVol) return 1.0f
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val gainFromDb = runCatching {
+                val db = am.getStreamVolumeDb(
+                    AudioManager.STREAM_MUSIC, vol, AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                )
+                val maxDb = am.getStreamVolumeDb(
+                    AudioManager.STREAM_MUSIC, maxVol, AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                )
+                if (db.isFinite() && maxDb.isFinite() && db < maxDb) {
+                    10.0.pow((db - maxDb) / 20.0).toFloat().coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (gainFromDb != null) return gainFromDb
+        }
+
+        val norm = (vol - minVol).toDouble() / (maxVol - minVol).toDouble()
+        return 10.0.pow(((norm - 1.0) * 45.0) / 20.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun syncSystemMediaVolume(context: Context) {
+        AudioEngine.setUsbOutputGain(computeSystemMediaGain(context))
     }
 }

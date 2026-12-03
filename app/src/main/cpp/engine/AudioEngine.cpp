@@ -115,6 +115,26 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
                                return;
                            }
                            processAudioBlock(inMono, outL, outR, static_cast<int32_t>(numFrames));
+                           const float targetGain = usbOutputGain_.load(std::memory_order_relaxed);
+                           if (usbCurrentGain_ != targetGain) {
+                               const float maxStep = 1.0f / std::max(1.0f, sampleRate_ * 0.005f);
+                               for (uint32_t f = 0; f < numFrames; ++f) {
+                                   float diff = targetGain - usbCurrentGain_;
+                                   if (std::fabs(diff) <= maxStep) {
+                                       usbCurrentGain_ = targetGain;
+                                   } else {
+                                       usbCurrentGain_ += (diff > 0.0f ? maxStep : -maxStep);
+                                   }
+                                   outL[f] *= usbCurrentGain_;
+                                   outR[f] *= usbCurrentGain_;
+                               }
+                           } else if (usbCurrentGain_ != 1.0f) {
+                               const float g = usbCurrentGain_;
+                               for (uint32_t f = 0; f < numFrames; ++f) {
+                                   outL[f] *= g;
+                                   outR[f] *= g;
+                               }
+                           }
                        })) {
         LOGE("startUsb(): UacStream::start failed");
         return false;
@@ -139,6 +159,7 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
 
     // Clear any transient xruns accumulated while chain_.activate() launched plugins/Wine.
     uacStream_->resetXRunCount();
+    usbCurrentGain_ = usbOutputGain_.load(std::memory_order_relaxed);
     isRunning_.store(true, std::memory_order_release);
     LOGI("startUsb() EXIT tid=%ld Direct USB UAC%d started at %.0f Hz",
          getTid(), status.uacVersion, sampleRate_);
@@ -147,6 +168,10 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
 
 bool AudioEngine::isUsbStreamAlive() const {
     return uacStream_ && uacStream_->isRunning();
+}
+
+void AudioEngine::setUsbOutputGain(float gain) {
+    usbOutputGain_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::stop() {

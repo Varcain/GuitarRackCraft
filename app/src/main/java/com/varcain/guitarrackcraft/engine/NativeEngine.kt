@@ -136,6 +136,11 @@ class NativeEngine private constructor() {
     external fun nativeIsUsbStreamAlive(): Boolean
 
     /**
+     * Set Direct USB Audio output gain (0.0–1.0) to mirror Android media volume.
+     */
+    external fun nativeSetUsbOutputGain(gain: Float)
+
+    /**
      * Stop the audio engine.
      */
     external fun nativeStopEngine()
@@ -445,6 +450,8 @@ class NativeEngine private constructor() {
     }
 
     fun isUsbStreamAlive(): Boolean = nativeIsUsbStreamAlive()
+
+    fun setUsbOutputGain(gain: Float) = nativeSetUsbOutputGain(gain)
 
     fun stopEngine() {
         nativeStopEngine()

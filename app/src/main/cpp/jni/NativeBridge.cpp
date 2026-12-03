@@ -432,6 +432,13 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeIsUsbStreamAlive(JNIE
 }
 
 JNIEXPORT void JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetUsbOutputGain(JNIEnv* env, jobject thiz, jfloat gain) {
+    if (g_ctx && g_ctx->audioEngine) {
+        g_ctx->audioEngine->setUsbOutputGain(static_cast<float>(gain));
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStopEngine(JNIEnv* env, jobject thiz) {
     LOGI("nativeStopEngine CALLED tid=%ld (Java requested stop; will call closeStreams from this thread)", getTid());
     if (g_ctx->audioEngine) {

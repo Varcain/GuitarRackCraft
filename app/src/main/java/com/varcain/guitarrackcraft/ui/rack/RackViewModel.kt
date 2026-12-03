@@ -241,6 +241,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                             val opened = UsbAudioManager.openOrReuseDevice(appCtx, usbDev)
                             if (opened != null) {
                                 val inputCh = AudioSettingsManager.getUsbInputChannel(appCtx)
+                                UsbAudioManager.syncSystemMediaVolume(appCtx)
                                 val started = AudioEngine.startUsb(
                                     usbFd = opened.fd,
                                     rawDescriptors = opened.rawDescriptors,

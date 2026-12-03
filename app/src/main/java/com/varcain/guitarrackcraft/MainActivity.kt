@@ -20,7 +20,12 @@
 package com.varcain.guitarrackcraft
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -62,6 +67,16 @@ class MainActivity : ComponentActivity() {
     private var extractedCount by mutableIntStateOf(0)
     private var extractTotalCount by mutableIntStateOf(0)
 
+    private val mediaVolumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!engineReady) return
+            val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+            if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
+                UsbAudioManager.syncSystemMediaVolume(this@MainActivity)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
         handleAuthIntent(intent)
@@ -100,6 +115,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        // Ensure hardware volume buttons always adjust Media volume (needed when Direct USB
+        // Audio bypasses AudioFlinger so Android wouldn't otherwise see an active media stream).
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        val volFilter = IntentFilter().apply {
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+            addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+        }
+        ContextCompat.registerReceiver(this, mediaVolumeReceiver, volFilter, ContextCompat.RECEIVER_EXPORTED)
+
         // Handle auth callback if activity started via deep link
         handleAuthIntent(intent)
 
@@ -117,6 +141,7 @@ class MainActivity : ComponentActivity() {
                 prepareLv2AndInitEngine()
             }
             engineReady = true
+            UsbAudioManager.syncSystemMediaVolume(this@MainActivity)
             DebugHooks.onEngineReady(this@MainActivity)
         }
 
@@ -247,6 +272,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (engineReady) {
+            UsbAudioManager.syncSystemMediaVolume(this)
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             android.util.Log.d("MainActivity", "RECORD_AUDIO not granted, requesting...")
             requestPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -265,6 +293,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(mediaVolumeReceiver) }
         // Only stop the engine when the activity is really finishing (user left the app).
         // When isFinishing() is false, the activity is being recreated (e.g. config change);
         // don't stop the engine so the new instance keeps the same running stream.

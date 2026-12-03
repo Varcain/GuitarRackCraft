@@ -63,6 +63,12 @@ public:
     bool isUsbStreamAlive() const;
 
     /**
+     * Set Direct USB Audio output gain (0.0–1.0), smoothly ramped on the RT thread.
+     * Used to mirror Android's hardware media volume buttons when bypassing AudioFlinger.
+     */
+    void setUsbOutputGain(float gain);
+
+    /**
      * Stop audio processing.
      */
     void stop();
@@ -246,6 +252,10 @@ private:
 
     static constexpr float kClippingThreshold = 0.99f;
     static constexpr float kPeakDecay = 0.95f;
+
+    // Direct USB output gain (mirrors Android media volume; smoothed in UAC callback)
+    std::atomic<float> usbOutputGain_{1.0f};
+    float usbCurrentGain_{1.0f};
 
     // WAV playback state (read in callback; written from load/seek/play/pause)
     std::vector<float> wavBuffer_;
