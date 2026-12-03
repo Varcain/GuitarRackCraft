@@ -30,7 +30,12 @@ data class AudioStreamInfo(
     val outputLowLatency: Boolean = false,
     val outputMMap: Boolean = false,
     val outputCallback: Boolean = false,
-    val framesPerBurst: Int = 0
+    val framesPerBurst: Int = 0,
+    val isUsbUac: Boolean = false,
+    val uacVersion: Int = 0,
+    val usbBitDepth: Int = 0,
+    val usbCaptureChannels: Int = 0,
+    val usbPlaybackChannels: Int = 0
 )
 
 /**
@@ -118,6 +123,17 @@ class NativeEngine private constructor() {
      * @return true if started successfully
      */
     external fun nativeStartEngine(sampleRate: Float = 48000f, inputDeviceId: Int = 0, outputDeviceId: Int = 0, bufferFrames: Int = 0): Boolean
+
+    /**
+     * Start the audio engine in Direct USB Audio (UAC 1.0/2.0) mode.
+     * Caller owns usbFd and must keep it open until nativeStopEngine() returns.
+     */
+    external fun nativeStartUsbEngine(usbFd: Int, rawDescriptors: ByteArray, sampleRate: Float = 48000f, bufferFrames: Int = 0, inputChannel: Int = 0): Boolean
+
+    /**
+     * True if a Direct USB UAC stream is active and its RT thread is still running.
+     */
+    external fun nativeIsUsbStreamAlive(): Boolean
 
     /**
      * Stop the audio engine.
@@ -424,6 +440,12 @@ class NativeEngine private constructor() {
         return nativeStartEngine(sampleRate, inputDeviceId, outputDeviceId, bufferFrames)
     }
 
+    fun startUsbEngine(usbFd: Int, rawDescriptors: ByteArray, sampleRate: Float = 48000f, bufferFrames: Int = 0, inputChannel: Int = 0): Boolean {
+        return nativeStartUsbEngine(usbFd, rawDescriptors, sampleRate, bufferFrames, inputChannel)
+    }
+
+    fun isUsbStreamAlive(): Boolean = nativeIsUsbStreamAlive()
+
     fun stopEngine() {
         nativeStopEngine()
     }
@@ -437,14 +459,19 @@ class NativeEngine private constructor() {
     fun getStreamInfo(): AudioStreamInfo {
         val arr = nativeGetStreamInfo()
         return AudioStreamInfo(
-            isAAudio = arr[0] != 0,
-            inputExclusive = arr[1] != 0,
-            outputExclusive = arr[2] != 0,
-            inputLowLatency = arr[3] != 0,
-            outputLowLatency = arr[4] != 0,
-            outputMMap = arr[5] != 0,
-            outputCallback = arr[6] != 0,
-            framesPerBurst = arr[7]
+            isAAudio = arr.getOrElse(0) { 0 } != 0,
+            inputExclusive = arr.getOrElse(1) { 0 } != 0,
+            outputExclusive = arr.getOrElse(2) { 0 } != 0,
+            inputLowLatency = arr.getOrElse(3) { 0 } != 0,
+            outputLowLatency = arr.getOrElse(4) { 0 } != 0,
+            outputMMap = arr.getOrElse(5) { 0 } != 0,
+            outputCallback = arr.getOrElse(6) { 0 } != 0,
+            framesPerBurst = arr.getOrElse(7) { 0 },
+            isUsbUac = arr.getOrElse(8) { 0 } != 0,
+            uacVersion = arr.getOrElse(9) { 0 },
+            usbBitDepth = arr.getOrElse(10) { 0 },
+            usbCaptureChannels = arr.getOrElse(11) { 0 },
+            usbPlaybackChannels = arr.getOrElse(12) { 0 }
         )
     }
 

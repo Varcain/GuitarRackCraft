@@ -27,6 +27,9 @@ object AudioEngine {
 
     fun start(sampleRate: Float = 48000f, inputDeviceId: Int = 0, outputDeviceId: Int = 0, bufferFrames: Int = 0): Boolean =
         native.startEngine(sampleRate, inputDeviceId, outputDeviceId, bufferFrames)
+    fun startUsb(usbFd: Int, rawDescriptors: ByteArray, sampleRate: Float = 48000f, bufferFrames: Int = 0, inputChannel: Int = 0): Boolean =
+        native.startUsbEngine(usbFd, rawDescriptors, sampleRate, bufferFrames, inputChannel)
+    fun isUsbStreamAlive(): Boolean = native.isUsbStreamAlive()
     fun stop() = native.stopEngine()
     fun isRunning(): Boolean = native.isEngineRunning()
     fun getSampleRate(): Float = native.getSampleRate()

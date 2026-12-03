@@ -28,6 +28,7 @@
 #include <vector>
 #include "plugin/PluginChain.h"
 #include "AudioRecorder.h"
+#include "usb/UacStream.h"
 
 namespace guitarrackcraft {
 
@@ -47,6 +48,19 @@ public:
      */
     bool start(float sampleRate = 48000.0f, int32_t inputDeviceId = 0,
                int32_t outputDeviceId = 0, int32_t bufferFrames = 0);
+
+    /**
+     * Start audio processing using userspace USB Audio Class (UAC 1.0/2.0).
+     * Caller owns usbFd and must keep it open until stop() returns.
+     */
+    bool startUsb(int usbFd, const uint8_t* rawDescriptors, size_t descriptorsLen,
+                  float sampleRate = 48000.0f, int32_t bufferFrames = 0,
+                  int32_t inputChannel = 0);
+
+    /**
+     * True if a Direct USB UAC stream is active and its RT thread is still alive.
+     */
+    bool isUsbStreamAlive() const;
 
     /**
      * Stop audio processing.
@@ -83,6 +97,12 @@ public:
         bool outputMMap = false;       // MMAP used (lowest path)
         bool outputCallback = true;    // Using data callback
         int32_t framesPerBurst = 0;    // Hardware burst size
+        // Direct USB UAC fields
+        bool isUsbUac = false;
+        int32_t uacVersion = 0;        // 1 or 2
+        int32_t usbBitDepth = 0;       // 16, 24, or 32
+        int32_t usbCaptureChannels = 0;
+        int32_t usbPlaybackChannels = 0;
     };
 
     /**
@@ -177,6 +197,7 @@ public:
 private:
     std::unique_ptr<oboe::AudioStream> inputStream_;
     std::unique_ptr<oboe::AudioStream> outputStream_;
+    std::unique_ptr<UacStream> uacStream_;
     PluginChain chain_;
     float sampleRate_;
     int32_t inputDeviceId_ = 0;
@@ -218,10 +239,8 @@ private:
     std::unordered_map<int, uint64_t> vstLastJiffies_;
     /** Wall-time when vstLastJiffies_ was last updated (clock_gettime ns). */
     uint64_t vstLastSampleNs_{0};
-    /** Audio-callback counter so we sample subprocesses every N callbacks
-     *  (~1Hz) rather than every block — reading /proc is cheap but not
-     *  free, and the value is for human-facing UI. */
-    uint32_t vstSampleCounter_{0};
+    /** Accumulated frames since last /proc sample (~1 Hz regardless of block size). */
+    uint32_t vstSampleFrames_{0};
 
     static constexpr float kClippingThreshold = 0.99f;
     static constexpr float kPeakDecay = 0.95f;
@@ -237,6 +256,8 @@ private:
 
     bool createAudioStreams(float sampleRate);
     void closeStreams();
+    void processAudioBlock(const float* liveInputMono, float* outLeft,
+                           float* outRight, int32_t numFrames);
     void resampleToEngineRate(const std::vector<float>& src, uint32_t srcRate,
                               std::vector<float>& dst);
 };

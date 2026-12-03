@@ -393,6 +393,44 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStartEngine(JNIEnv* e
                                      static_cast<int32_t>(bufferFrames)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStartUsbEngine(
+    JNIEnv* env, jobject thiz, jint usbFd, jbyteArray rawDescriptors,
+    jfloat sampleRate, jint bufferFrames, jint inputChannel) {
+    if (!g_ctx || !g_ctx->audioEngine) {
+        LOGE("Audio engine not initialized");
+        return JNI_FALSE;
+    }
+    if (!rawDescriptors) {
+        LOGE("nativeStartUsbEngine: null rawDescriptors");
+        return JNI_FALSE;
+    }
+    jsize len = env->GetArrayLength(rawDescriptors);
+    if (len <= 0) {
+        LOGE("nativeStartUsbEngine: empty rawDescriptors");
+        return JNI_FALSE;
+    }
+    jbyte* bytes = env->GetByteArrayElements(rawDescriptors, nullptr);
+    if (!bytes) {
+        return JNI_FALSE;
+    }
+    bool ok = g_ctx->audioEngine->startUsb(
+        static_cast<int>(usbFd),
+        reinterpret_cast<const uint8_t*>(bytes),
+        static_cast<size_t>(len),
+        static_cast<float>(sampleRate),
+        static_cast<int32_t>(bufferFrames),
+        static_cast<int32_t>(inputChannel));
+    env->ReleaseByteArrayElements(rawDescriptors, bytes, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeIsUsbStreamAlive(JNIEnv* env, jobject thiz) {
+    return (g_ctx && g_ctx->audioEngine && g_ctx->audioEngine->isUsbStreamAlive())
+        ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStopEngine(JNIEnv* env, jobject thiz) {
     LOGI("nativeStopEngine CALLED tid=%ld (Java requested stop; will call closeStreams from this thread)", getTid());
@@ -425,9 +463,11 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetBufferFrameCount(J
 
 JNIEXPORT jintArray JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetStreamInfo(JNIEnv* env, jobject thiz) {
-    // Returns [isAAudio, inputExclusive, outputExclusive, inputLowLatency, outputLowLatency, outputMMap, outputCallback, framesPerBurst]
-    jint arr[8] = {};
-    if (g_ctx->audioEngine && g_ctx->audioEngine->isRunning()) {
+    // Returns [isAAudio, inputExclusive, outputExclusive, inputLowLatency, outputLowLatency,
+    //          outputMMap, outputCallback, framesPerBurst,
+    //          isUsbUac, uacVersion, usbBitDepth, usbCaptureChannels, usbPlaybackChannels]
+    jint arr[13] = {};
+    if (g_ctx && g_ctx->audioEngine && g_ctx->audioEngine->isRunning()) {
         auto info = g_ctx->audioEngine->getStreamInfo();
         arr[0] = info.isAAudio ? 1 : 0;
         arr[1] = info.inputExclusive ? 1 : 0;
@@ -437,10 +477,15 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetStreamInfo(JNIEnv*
         arr[5] = info.outputMMap ? 1 : 0;
         arr[6] = info.outputCallback ? 1 : 0;
         arr[7] = info.framesPerBurst;
+        arr[8] = info.isUsbUac ? 1 : 0;
+        arr[9] = info.uacVersion;
+        arr[10] = info.usbBitDepth;
+        arr[11] = info.usbCaptureChannels;
+        arr[12] = info.usbPlaybackChannels;
     }
-    jintArray result = env->NewIntArray(8);
+    jintArray result = env->NewIntArray(13);
     if (result) {
-        env->SetIntArrayRegion(result, 0, 8, arr);
+        env->SetIntArrayRegion(result, 0, 13, arr);
     }
     return result;
 }
