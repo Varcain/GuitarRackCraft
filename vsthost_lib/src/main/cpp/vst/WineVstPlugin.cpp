@@ -127,6 +127,23 @@ WineVstPlugin::WineVstPlugin(RegistryEntry entry,
 
 WineVstPlugin::~WineVstPlugin() {
     if (active_.load()) deactivate();
+    /* Tear down the X11 server for this plugin so port 6000+N is freed.
+     * Without this, the listening socket leaks: removing the plugin from
+     * the rack leaves the X11NativeDisplay alive in g_displays, its
+     * accept thread still bound to port 6001/6002/…, and the NEXT wine
+     * subprocess that tries to connect lands in the orphan's accept
+     * backlog forever. Symptoms: wine's `x11drv_init: XOpenDisplay...`
+     * hangs, falls back to nodrv_CreateWindow, and the plugin's editor
+     * fails with ERROR_INVALID_WINDOW_HANDLE (1400). Especially visible
+     * after a wine subprocess crashes mid-init (TONEX / AmpliTube).
+     *
+     * Not in deactivate(): an engine restart (buffer size, sample rate,
+     * stop/start) deactivates and re-activates this same plugin, and the
+     * rack's editor SurfaceView stays attached to this display throughout.
+     * A display recreated under it never gets a surface, so the editor
+     * would freeze on its last frame while touches still reach wine. The
+     * next guest reconnects to the running server instead. */
+    guitarrackcraft::destroyX11Display(displayNumber_);
 }
 
 void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
@@ -287,16 +304,6 @@ void WineVstPlugin::deactivate() {
     ring_.reset();
     picker_.reset();
     guest_.reset();
-    /* Tear down the X11 server for this plugin so port 6000+N is freed.
-     * Without this, the listening socket leaks: removing the plugin from
-     * the rack leaves the X11NativeDisplay alive in g_displays, its
-     * accept thread still bound to port 6001/6002/…, and the NEXT wine
-     * subprocess that tries to connect lands in the orphan's accept
-     * backlog forever. Symptoms: wine's `x11drv_init: XOpenDisplay...`
-     * hangs, falls back to nodrv_CreateWindow, and the plugin's editor
-     * fails with ERROR_INVALID_WINDOW_HANDLE (1400). Especially visible
-     * after a wine subprocess crashes mid-init (TONEX / AmpliTube). */
-    guitarrackcraft::destroyX11Display(displayNumber_);
     LOGI("WineVstPlugin[%s] deactivated (underruns=%d)",
          entry_.displayName.c_str(), underruns_.load(std::memory_order_relaxed));
 }
