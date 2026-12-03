@@ -264,8 +264,7 @@ class Tone3000Api(private val tokenManager: TokenManager) {
             val cleanToneUrl = if (toneUrl.startsWith("/")) toneUrl else "/$toneUrl"
             "$baseUrl$cleanToneUrl"
         }
-        // toneUrl can arrive from the exported guitarrackcraft://tone3000select
-        // deep link, so only ever fetch TONE3000's own API with it.
+        // Only ever fetch TONE3000's own API with it.
         val apiUrl = url.toHttpUrlOrNull()
             ?.takeIf { isTone3000(it) && it.encodedPath.startsWith("/api/v1/") }
             ?: throw IllegalArgumentException("Not a TONE3000 API URL: $toneUrl")

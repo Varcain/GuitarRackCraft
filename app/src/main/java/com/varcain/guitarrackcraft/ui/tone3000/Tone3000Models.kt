@@ -52,8 +52,7 @@ data class Tone(
     val a2_models_count: Int = 0,
     val irs_count: Int = 0,
     val custom_models_count: Int = 0,
-    val tags: List<Tag>? = null,
-    val models: List<Model>? = null
+    val tags: List<Tag>? = null
 ) : Serializable {
     fun formatValue(): String? = format ?: platform
 

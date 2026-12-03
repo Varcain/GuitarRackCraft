@@ -28,14 +28,7 @@ object Tone3000CallbackHandler {
     private val _authChannel = Channel<Uri>(capacity = Channel.BUFFERED)
     val authFlow = _authChannel.receiveAsFlow()
 
-    private val _toneUrlChannel = Channel<String>(capacity = Channel.BUFFERED)
-    val toneUrlFlow = _toneUrlChannel.receiveAsFlow()
-
     fun onAuthRedirect(uri: Uri) {
         _authChannel.trySend(uri)
-    }
-
-    fun onToneUrlReceived(toneUrl: String) {
-        _toneUrlChannel.trySend(toneUrl)
     }
 }

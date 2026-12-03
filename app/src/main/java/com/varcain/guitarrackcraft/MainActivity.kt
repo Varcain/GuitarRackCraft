@@ -90,13 +90,6 @@ class MainActivity : ComponentActivity() {
                         android.util.Log.d("MainActivity", "Received Tone3000 sign-in redirect")
                         Tone3000CallbackHandler.onAuthRedirect(uri)
                     }
-                    "tone3000select" -> {
-                        val toneUrl = uri.getQueryParameter("tone_url")
-                        if (toneUrl != null) {
-                            android.util.Log.d("MainActivity", "Received Tone3000 tone_url")
-                            Tone3000CallbackHandler.onToneUrlReceived(toneUrl)
-                        }
-                    }
                 }
             }
         }

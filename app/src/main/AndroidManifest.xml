@@ -56,7 +56,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="guitarrackcraft" android:host="tone3000auth" />
-                <data android:scheme="guitarrackcraft" android:host="tone3000select" />
             </intent-filter>
         </activity>
         <provider

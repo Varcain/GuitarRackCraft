@@ -140,13 +140,6 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 completeLogin(redirect)
             }
         }
-
-        // Listen for selection callback
-        viewModelScope.launch {
-            Tone3000CallbackHandler.toneUrlFlow.collectLatest { toneUrl ->
-                downloadTone(toneUrl)
-            }
-        }
     }
 
     private fun handleApiError(e: Exception, prefix: String) {
@@ -240,7 +233,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                processDownload(tone, listOf(model), model)
+                processDownload(tone, model)
             } catch (e: Exception) {
                 handleApiError(e, "Download failed")
             } finally {
@@ -249,57 +242,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun downloadTone(toneUrl: String) {
-        viewModelScope.launch {
-            _isLoading.value = true
-            try {
-                val architecture = _selectedArchitecture.value
-                val tone = withContext(Dispatchers.IO) {
-                    api.getToneFromUrl(toneUrl, architecture?.value)
-                }
-                if (tone == null) {
-                    _error.value = "Failed to fetch tone data"
-                    _isLoading.value = false
-                    return@launch
-                }
-
-                val models = tone.models ?: withContext(Dispatchers.IO) { 
-                    val pageSize = tone.modelCountFor(architecture).coerceIn(10, 100)
-                    api.getModels(tone.id, pageSize, architecture?.value)
-                }
-                if (models.isNullOrEmpty()) {
-                    _error.value = "No compatible models found for this tone"
-                    _isLoading.value = false
-                    return@launch
-                }
-
-                processDownload(tone, models, useAutoFind = true)
-            } catch (e: Exception) {
-                handleApiError(e, "Download failed")
-            } finally {
-                _isLoading.value = false
-            }
-        }
-    }
-
-    private suspend fun processDownload(tone: Tone, models: List<Model>, preferredModel: Model? = null, useAutoFind: Boolean = false) {
-        // Find best model (NAM preferred, then AIDA-X) if not specified
-        val selectedArchitecture = _selectedArchitecture.value
-        val candidateModels = if (selectedArchitecture == null) {
-            models
-        } else {
-            models.filter { it.architecture_version == selectedArchitecture.value }
-                .ifEmpty { models }
-        }
-        val model = preferredModel ?: candidateModels.find {
-            it.formatValue(tone)?.lowercase() == "nam" || it.name.lowercase().contains("nam")
-        } ?: candidateModels.firstOrNull()
-
-        if (model == null) {
-            _error.value = "No compatible models found for this tone"
-            return
-        }
-
+    private suspend fun processDownload(tone: Tone, model: Model) {
         val fileInfo = ToneFileUtils.classifyModel(tone, model)
         val filesDir = getApplication<Application>().filesDir
         val destFile = fileInfo.resolveFile(filesDir)
@@ -323,53 +266,14 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 destFile.copyTo(File(targetToneDir, destFile.name), overwrite = true)
             }
 
-            // Determine which plugin to load into
-            if (_sourcePluginIndex >= 0 || useAutoFind) {
-                val targetPluginIndex = if (_sourcePluginIndex >= 0) {
-                    // Validate source plugin still exists and is compatible
-                    val pluginInfo = RackManager.getRackPluginInfo(_sourcePluginIndex)
-                    if (pluginInfo != null) _sourcePluginIndex else -1
-                } else {
-                    // Auto-find behavior (deep-link downloads)
-                    findOrAddCompatiblePlugin(fileInfo)
-                }
-
-                if (targetPluginIndex >= 0) {
-                    val slot = if (_sourcePluginIndex >= 0) _sourceSlot else null
-                    loadFileIntoPlugin(targetPluginIndex, fileInfo, destFile, slot)
-                    _downloadStatus.emit("Tone ${tone.title} loaded into rack")
-                }
+            // Load into the plugin the browser was opened from, if it's still there
+            if (_sourcePluginIndex >= 0 && RackManager.getRackPluginInfo(_sourcePluginIndex) != null) {
+                loadFileIntoPlugin(_sourcePluginIndex, fileInfo, destFile, _sourceSlot)
+                _downloadStatus.emit("Tone ${tone.title} loaded into rack")
             }
-            // When _sourcePluginIndex == -1 and !useAutoFind: download only, no auto-load
         } else {
             _error.value = "Failed to download model file"
         }
-    }
-
-    private fun findOrAddCompatiblePlugin(fileInfo: ModelFileInfo): Int {
-        val rackPlugins = RackManager.getRackPlugins()
-        var targetPluginIndex = rackPlugins.indexOfFirst {
-            when {
-                fileInfo.isIr -> it.id.contains("ImpulseLoader") || it.id.contains("neuralrack", ignoreCase = true) || it.id.contains("aidadsp")
-                fileInfo.isNam || fileInfo.isAidaX -> it.id.contains("neural-amp-modeler") || it.id.contains("neuralrack", ignoreCase = true)
-                else -> it.id.contains("aidadsp") || it.id.contains("rt-neural-generic")
-            }
-        }
-
-        if (targetPluginIndex == -1) {
-            val available = RackManager.getAvailablePlugins()
-            val pluginIdToAdd = when {
-                fileInfo.isIr -> available.find { it.id.contains("ImpulseLoader") }?.id
-                fileInfo.isNam -> available.find { it.id.contains("neural-amp-modeler") }?.id
-                fileInfo.isAidaX -> available.find { it.id.contains("aidadsp") || it.id.contains("rt-neural-generic") }?.id
-                else -> available.find { it.id.contains("aidadsp") || it.id.contains("rt-neural-generic") }?.id
-            }
-
-            if (pluginIdToAdd != null) {
-                targetPluginIndex = RackManager.addPlugin(pluginIdToAdd)
-            }
-        }
-        return targetPluginIndex
     }
 
     private fun loadFileIntoPlugin(pluginIndex: Int, fileInfo: ModelFileInfo, file: File, slot: String? = null) {
