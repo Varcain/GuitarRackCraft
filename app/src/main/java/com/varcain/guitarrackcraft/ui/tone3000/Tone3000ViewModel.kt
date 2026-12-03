@@ -116,9 +116,9 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     // Source slot (URI fragment) for multi-slot plugins like NeuralRack
     private var _sourceSlot: String? = null
 
-    // Downloaded model IDs for reactive UI updates
-    private val _downloadedModelIds = MutableStateFlow<Set<String>>(emptySet())
-    val downloadedModelIds: StateFlow<Set<String>> = _downloadedModelIds
+    /** Files on the device of the tone in the model sheet. */
+    private val _localFiles = MutableStateFlow(LocalToneFiles())
+    val localFiles: StateFlow<LocalToneFiles> = _localFiles
 
     fun setSourcePlugin(index: Int, slot: String?) {
         _sourcePluginIndex = index
@@ -276,6 +276,8 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 if (models.isNullOrEmpty()) {
                     _toastMessage.emit("No models found for this tone")
                 } else {
+                    val filesDir = getApplication<Application>().filesDir
+                    _localFiles.value = withContext(Dispatchers.IO) { ToneFileUtils.scanTone(filesDir, tone, models) }
                     _modelsForTone.value = tone to models
                 }
             } catch (e: Exception) {
@@ -288,6 +290,26 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissModelDialog() {
         _modelsForTone.value = null
+    }
+
+    fun deleteModel(tone: Tone, model: Model) =
+        deleteLocalFile(tone, ToneFileUtils.classifyModel(tone, model).fileName)
+
+    /** Delete one of [tone]'s files from the device. */
+    fun deleteLocalFile(tone: Tone, fileName: String) {
+        viewModelScope.launch {
+            val filesDir = getApplication<Application>().filesDir
+            val onDevice = withContext(Dispatchers.IO) {
+                ToneFileUtils.deleteLocalFile(filesDir, tone, fileName)
+                _modelsForTone.value?.takeIf { it.first.id == tone.id }?.let { (_, models) ->
+                    _localFiles.value = ToneFileUtils.scanTone(filesDir, tone, models)
+                }
+                ToneFileUtils.isToneOnDevice(filesDir, tone)
+            }
+            if (!onDevice && _tab.value == ToneTab.DOWNLOADED) {
+                _tones.value = _tones.value.filter { it.id != tone.id }
+            }
+        }
     }
 
     fun downloadTone(tone: Tone, model: Model) {
@@ -317,7 +339,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
 
         if (success) {
             _downloadStatus.emit("Tone downloaded: ${destFile.name}")
-            _downloadedModelIds.value = _downloadedModelIds.value + model.id
+            _localFiles.value = _localFiles.value.let { it.copy(modelIds = it.modelIds + model.id) }
 
             // If it's AIDA-X, also copy to neural_models so NAM can see it
             if (fileInfo.isAidaX) {
@@ -529,12 +551,18 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         }
         // The user's lists can't filter by format, so filter here, reading on
         // while a page has nothing in the format the plugin slot needs.
+        // Downloaded is the account's history, from every device: list the
+        // tones that still have files on this one.
         val format = _selectedPlatform.value?.value
+        val onDeviceOnly = _tab.value == ToneTab.DOWNLOADED
+        val filesDir = getApplication<Application>().filesDir
         var current = page
         while (true) {
             val result = api.getLibrary(list, current, LIBRARY_PAGE_SIZE, _selectedGear.value, currentQuery)
-            val tones = if (format == null) result.data
-                        else result.data.filter { it.formatValue().equals(format, ignoreCase = true) }
+            val tones = result.data.filter {
+                (format == null || it.formatValue().equals(format, ignoreCase = true)) &&
+                    (!onDeviceOnly || ToneFileUtils.isToneOnDevice(filesDir, it))
+            }
             if (tones.isNotEmpty() || current >= result.total_pages) {
                 return PageResult(tones, current, result.total_pages)
             }

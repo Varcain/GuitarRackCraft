@@ -37,7 +37,18 @@ data class ModelFileInfo(
     }
 }
 
+/** A tone's files on the device: which of its listed models, and any others by name. */
+data class LocalToneFiles(
+    val modelIds: Set<String> = emptySet(),
+    val otherFiles: List<String> = emptyList()
+)
+
 object ToneFileUtils {
+    /** Download folders, one per format, each with a folder per tone. */
+    private val STORAGE_DIRS = listOf("neural_models", "ir_models", "aidax_models")
+
+    fun toneDirName(tone: Tone): String = tone.title.replace(" ", "_").replace("/", "-")
+
 
     fun classifyModel(tone: Tone, model: Model): ModelFileInfo {
         val modelFormat = model.formatValue(tone)?.lowercase()
@@ -64,7 +75,7 @@ object ToneFileUtils {
             else -> "json"
         }
 
-        val toneDirName = tone.title.replace(" ", "_").replace("/", "-")
+        val toneDirName = toneDirName(tone)
         val fileName = "${model.name.replace(" ", "_")}.$extension"
 
         return ModelFileInfo(
@@ -78,9 +89,37 @@ object ToneFileUtils {
         )
     }
 
-    fun isModelDownloaded(filesDir: File, tone: Tone, model: Model): Boolean {
-        val info = classifyModel(tone, model)
-        return info.resolveFile(filesDir).exists()
+    /** [tone]'s files, one per name: an AIDA-X model has a copy in neural_models. */
+    private fun localFiles(filesDir: File, tone: Tone): List<File> {
+        val dirName = toneDirName(tone)
+        return STORAGE_DIRS
+            .flatMap { File(File(filesDir, it), dirName).listFiles()?.filter { f -> f.isFile }.orEmpty() }
+            .distinctBy { it.name }
+    }
+
+    fun isToneOnDevice(filesDir: File, tone: Tone): Boolean = localFiles(filesDir, tone).isNotEmpty()
+
+    /**
+     * Which of [models] are on the device, and [tone]'s files that are none of
+     * them: models of an architecture not listed, or since renamed.
+     */
+    fun scanTone(filesDir: File, tone: Tone, models: List<Model>): LocalToneFiles {
+        val downloaded = models.filter { classifyModel(tone, it).resolveFile(filesDir).exists() }
+        val names = downloaded.mapTo(HashSet()) { classifyModel(tone, it).fileName }
+        return LocalToneFiles(
+            modelIds = downloaded.mapTo(HashSet()) { it.id },
+            otherFiles = localFiles(filesDir, tone).map { it.name }.filter { it !in names }.sorted()
+        )
+    }
+
+    /** Delete [tone]'s file [fileName] from every format folder, and its folders left empty. */
+    fun deleteLocalFile(filesDir: File, tone: Tone, fileName: String) {
+        val dirName = toneDirName(tone)
+        for (storageDir in STORAGE_DIRS) {
+            val toneDir = File(File(filesDir, storageDir), dirName)
+            File(toneDir, fileName).delete()
+            if (toneDir.list()?.isEmpty() == true) toneDir.delete()
+        }
     }
 
     /**

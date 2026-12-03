@@ -68,10 +68,9 @@ fun ToneDetailScreen(
     val isLoading by viewModel.isLoading.collectAsState()
     val error by viewModel.error.collectAsState()
     val modelsError by viewModel.modelsError.collectAsState()
-    val downloadedIds by viewModel.downloadedModelIds.collectAsState()
+    val localFiles by viewModel.localFiles.collectAsState()
     val hasSourcePlugin = sourcePluginIndex >= 0
     val context = LocalContext.current
-    val filesDir = context.filesDir
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(sourcePluginIndex, sourceSlot) {
@@ -421,13 +420,13 @@ fun ToneDetailScreen(
                         }
                     } else {
                         items(models) { model ->
-                            val isDownloaded = downloadedIds.contains(model.id) ||
-                                    ToneFileUtils.isModelDownloaded(filesDir, currentTone, model)
+                            val isDownloaded = model.id in localFiles.modelIds
                             ModelItem(
                                 model = model,
                                 tone = currentTone,
                                 isDownloaded = isDownloaded,
                                 hasSourcePlugin = hasSourcePlugin,
+                                onDelete = { viewModel.deleteModel(currentTone, model) },
                                 onDownload = {
                                     if (isDownloaded && hasSourcePlugin) {
                                         viewModel.loadModelToPlugin(currentTone, model)
@@ -437,6 +436,9 @@ fun ToneDetailScreen(
                                 }
                             )
                         }
+                    }
+                    otherLocalFiles(localFiles.otherFiles, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        viewModel.deleteLocalFile(currentTone, it)
                     }
 
                     item {
@@ -477,6 +479,7 @@ fun ModelItem(
     tone: Tone,
     isDownloaded: Boolean = false,
     hasSourcePlugin: Boolean = false,
+    onDelete: () -> Unit,
     onDownload: () -> Unit
 ) {
     Card(
@@ -525,6 +528,7 @@ fun ModelItem(
                     }
                 }
             }
+            if (isDownloaded) DeleteFromDeviceButton(onDelete)
             when {
                 isDownloaded && hasSourcePlugin -> {
                     FilledIconButton(

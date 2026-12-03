@@ -61,9 +61,9 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
     // Source slot (URI fragment) for multi-slot plugins like NeuralRack
     private var _sourceSlot: String? = null
 
-    // Downloaded model IDs for reactive UI updates
-    private val _downloadedModelIds = MutableStateFlow<Set<String>>(emptySet())
-    val downloadedModelIds: StateFlow<Set<String>> = _downloadedModelIds
+    /** Files of the tone on the device. */
+    private val _localFiles = MutableStateFlow(LocalToneFiles())
+    val localFiles: StateFlow<LocalToneFiles> = _localFiles
 
     fun setSourcePlugin(index: Int, slot: String?) {
         _sourcePluginIndex = index
@@ -102,6 +102,7 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
                     api.getModels(toneId, pageSize, architecture)
                 }
                 _models.value = modelsResult ?: emptyList()
+                rescanLocalFiles()
                 if (modelsResult.isNullOrEmpty()) {
                     _modelsError.value = "No models available for this tone"
                 }
@@ -137,6 +138,24 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun deleteModel(tone: Tone, model: Model) =
+        deleteLocalFile(tone, ToneFileUtils.classifyModel(tone, model).fileName)
+
+    /** Delete one of [tone]'s files from the device. */
+    fun deleteLocalFile(tone: Tone, fileName: String) {
+        viewModelScope.launch {
+            val filesDir = getApplication<Application>().filesDir
+            withContext(Dispatchers.IO) { ToneFileUtils.deleteLocalFile(filesDir, tone, fileName) }
+            rescanLocalFiles()
+        }
+    }
+
+    private suspend fun rescanLocalFiles() {
+        val tone = _tone.value ?: return
+        val filesDir = getApplication<Application>().filesDir
+        _localFiles.value = withContext(Dispatchers.IO) { ToneFileUtils.scanTone(filesDir, tone, _models.value) }
+    }
+
     fun downloadModel(tone: Tone, model: Model) {
         viewModelScope.launch {
             _isLoading.value = true
@@ -153,7 +172,6 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
 
                 if (success) {
                     _downloadStatus.emit("Model downloaded: ${destFile.name}")
-                    _downloadedModelIds.value = _downloadedModelIds.value + model.id
 
                     // If it's AIDA-X, also copy to neural_models so NAM can see it
                     if (fileInfo.isAidaX) {
@@ -163,6 +181,7 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
                         targetToneDir.mkdirs()
                         destFile.copyTo(File(targetToneDir, destFile.name), overwrite = true)
                     }
+                    rescanLocalFiles()
 
                     // Load into plugin based on source context
                     if (_sourcePluginIndex >= 0) {

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Explore
@@ -99,9 +101,8 @@ fun Tone3000Screen(
     val tab by viewModel.tab.collectAsState()
     val isSearchTab = tab == ToneTab.SEARCH
     val modelsForTone by viewModel.modelsForTone.collectAsState()
-    val downloadedIds by viewModel.downloadedModelIds.collectAsState()
+    val localFiles by viewModel.localFiles.collectAsState()
     val hasSourcePlugin = sourcePluginIndex >= 0
-    val filesDir = LocalContext.current.filesDir
 
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -639,13 +640,13 @@ fun Tone3000Screen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(models) { model ->
-                        val isDownloaded = downloadedIds.contains(model.id) ||
-                                ToneFileUtils.isModelDownloaded(filesDir, tone, model)
+                        val isDownloaded = model.id in localFiles.modelIds
                         ModelSelectionItem(
                             model = model,
                             tone = tone,
                             isDownloaded = isDownloaded,
                             hasSourcePlugin = hasSourcePlugin,
+                            onDelete = { viewModel.deleteModel(tone, model) },
                             onSelect = {
                                 if (isDownloaded && hasSourcePlugin) {
                                     viewModel.loadModelToPlugin(tone, model)
@@ -656,6 +657,7 @@ fun Tone3000Screen(
                             }
                         )
                     }
+                    otherLocalFiles(localFiles.otherFiles) { viewModel.deleteLocalFile(tone, it) }
                 }
             }
         }
@@ -681,6 +683,7 @@ private fun ModelSelectionItem(
     tone: Tone,
     isDownloaded: Boolean = false,
     hasSourcePlugin: Boolean = false,
+    onDelete: () -> Unit,
     onSelect: () -> Unit
 ) {
     val isClickable = !isDownloaded || hasSourcePlugin
@@ -728,6 +731,7 @@ private fun ModelSelectionItem(
                     }
                 }
             }
+            if (isDownloaded) DeleteFromDeviceButton(onDelete)
             when {
                 isDownloaded && hasSourcePlugin -> {
                     FilledIconButton(
@@ -1007,5 +1011,58 @@ fun Context.openUrl(url: String) {
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(this, "No browser to open $url", Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+fun DeleteFromDeviceButton(onDelete: () -> Unit) {
+    IconButton(onClick = onDelete) {
+        Icon(
+            Icons.Default.Delete,
+            contentDescription = "Delete from device",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * A tone's files on the device that are none of its listed models, e.g. of
+ * an architecture not listed: deletable here too, so nothing is left that
+ * only the plugin's own file list shows.
+ */
+fun LazyListScope.otherLocalFiles(
+    fileNames: List<String>,
+    modifier: Modifier = Modifier,
+    onDelete: (String) -> Unit
+) {
+    if (fileNames.isEmpty()) return
+    item {
+        Text(
+            text = "Other files on this device",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.padding(top = 8.dp)
+        )
+    }
+    items(fileNames) { name ->
+        Card(
+            modifier = modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            ),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = name.substringBeforeLast('.').replace('_', ' '),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                DeleteFromDeviceButton { onDelete(name) }
+            }
+        }
     }
 }
