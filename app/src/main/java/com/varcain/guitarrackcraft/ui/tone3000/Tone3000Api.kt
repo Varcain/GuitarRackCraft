@@ -28,7 +28,31 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
-class ApiException(val code: Int, val errorBody: String?) : Exception("API Error $code: $errorBody")
+class ApiException(val code: Int, val errorBody: String?) : Exception("API Error $code: $errorBody") {
+    /** What to tell the user, rather than the raw response. */
+    val userMessage: String
+        get() = when (code) {
+            401 -> "Your TONE3000 session has ended. Sign in again."
+            403 -> "This tone is private."
+            404 -> "Not found on TONE3000. It may have been deleted."
+            429 -> "TONE3000 is limiting requests. Wait a minute and try again."
+            in 500..599 -> "TONE3000 is having problems (HTTP $code). Try again later."
+            else -> serverMessage() ?: "TONE3000 request failed (HTTP $code)."
+        }
+
+    /** error_description or error from an OAuth / API error body. */
+    private fun serverMessage(): String? = runCatching {
+        val obj = JsonParser.parseString(errorBody).asJsonObject
+        (obj.get("error_description") ?: obj.get("error"))?.asString
+    }.getOrNull()
+}
+
+/** User-facing text for a failed TONE3000 call. */
+fun Throwable.tone3000Message(): String = when (this) {
+    is ApiException -> userMessage
+    is IOException -> "Can't reach TONE3000. Check your connection."
+    else -> message ?: toString()
+}
 
 class Tone3000Api(private val tokenManager: TokenManager) {
     private val gson = Gson()
@@ -55,7 +79,11 @@ class Tone3000Api(private val tokenManager: TokenManager) {
             } else {
                 requestBuilder.removeHeader("Authorization")
             }
-            chain.proceed(requestBuilder.build())
+            val response = chain.proceed(requestBuilder.build())
+            response.header("X-Tone3000-Deprecations")?.let {
+                Log.w(tag, "${request.url.encodedPath} uses deprecated API: $it")
+            }
+            response
         }
         .authenticator(object : Authenticator {
             override fun authenticate(route: Route?, response: Response): Request? {
@@ -79,7 +107,12 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                     val refreshToken = tokenManager.refreshToken ?: return null
                     val newSession = try {
                         refreshSession(refreshToken)
-                    } catch (e: Exception) {
+                    } catch (e: ApiException) {
+                        // invalid_grant: the refresh token is spent or revoked, so
+                        // the session is over; a network error leaves it alone.
+                        if (e.code == 400 || e.code == 401) tokenManager.clear()
+                        null
+                    } catch (e: IOException) {
                         null
                     }
                     if (newSession != null) {
@@ -156,9 +189,7 @@ class Tone3000Api(private val tokenManager: TokenManager) {
                     Log.e(tag, "getUser failed: ${response.code} - $responseBody")
                     throw ApiException(response.code, responseBody)
                 }
-                // A bare User object; also accept the older { data: User } wrapper.
-                val root = JsonParser.parseString(responseBody).asJsonObject
-                gson.fromJson(root.getAsJsonObject("data") ?: root, User::class.java)
+                parseResource(responseBody, User::class.java)
             }
         } catch (e: Exception) {
             if (e is ApiException) throw e
@@ -257,45 +288,26 @@ class Tone3000Api(private val tokenManager: TokenManager) {
     }
 
     @Throws(ApiException::class, IOException::class)
-    fun getToneFromUrl(toneUrl: String, architecture: String? = null): Tone? {
-        val url = if (toneUrl.startsWith("http")) {
-            toneUrl
-        } else {
-            val cleanToneUrl = if (toneUrl.startsWith("/")) toneUrl else "/$toneUrl"
-            "$baseUrl$cleanToneUrl"
-        }
-        // Only ever fetch TONE3000's own API with it.
-        val apiUrl = url.toHttpUrlOrNull()
-            ?.takeIf { isTone3000(it) && it.encodedPath.startsWith("/api/v1/") }
-            ?: throw IllegalArgumentException("Not a TONE3000 API URL: $toneUrl")
-        val finalUrl = apiUrl.newBuilder().apply {
-            if (!architecture.isNullOrEmpty()) {
-                addQueryParameter("architecture", architecture)
+    fun getTone(toneId: String, architecture: String? = null): Tone? {
+        val url = baseUrl.toHttpUrlOrNull()!!.newBuilder()
+            .addPathSegment("tones")
+            .addPathSegment(toneId)
+            .apply { if (!architecture.isNullOrEmpty()) addQueryParameter("architecture", architecture) }
+            .build()
+        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            val responseBody = response.body?.string()
+            if (!response.isSuccessful) {
+                Log.e(tag, "getTone failed: ${response.code} - $responseBody")
+                throw ApiException(response.code, responseBody)
             }
-        }.build()
-        Log.d(tag, "getToneFromUrl: $finalUrl")
-        val request = Request.Builder().url(finalUrl).build()
-        
-        return try {
-            client.newCall(request).execute().use { response ->
-                val responseBody = response.body?.string()
-                if (!response.isSuccessful) {
-                    Log.e(tag, "getToneFromUrl failed: ${response.code} - $responseBody")
-                    throw ApiException(response.code, responseBody)
-                }
-                try {
-                    val type = object : TypeToken<DataWrapper<Tone>>() {}.type
-                    val wrapper: DataWrapper<Tone> = gson.fromJson(responseBody, type)
-                    wrapper.data
-                } catch (e: Exception) {
-                    gson.fromJson(responseBody, Tone::class.java)
-                }
-            }
-        } catch (e: Exception) {
-            if (e is ApiException) throw e
-            Log.e(tag, "getToneFromUrl exception", e)
-            throw e
+            return parseResource(responseBody, Tone::class.java)
         }
+    }
+
+    /** A single resource: a bare object, or the older { data: ... } wrapper. */
+    private fun <T> parseResource(body: String?, type: Class<T>): T {
+        val root = JsonParser.parseString(body).asJsonObject
+        return gson.fromJson(root.getAsJsonObject("data") ?: root, type)
     }
 
     private fun normalizeGearFilter(gear: String): String =

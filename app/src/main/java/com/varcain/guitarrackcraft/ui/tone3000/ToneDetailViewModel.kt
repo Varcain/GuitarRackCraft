@@ -83,13 +83,13 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
             if (_tone.value == null) {
                 try {
                     val toneResult = withContext(Dispatchers.IO) { 
-                        api.getToneFromUrl("/tones/$toneId", architecture)
+                        api.getTone(toneId, architecture)
                     }
                     _tone.value = toneResult
                 } catch (e: Exception) {
                     android.util.Log.w("ToneDetail", "Failed to fetch tone detail: ${e.message}")
                     if (_tone.value == null) {
-                        _error.value = "Failed to load tone info"
+                        _error.value = e.tone3000Message()
                     }
                 }
             }
@@ -107,10 +107,10 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
                 }
             } catch (e: Exception) {
                 android.util.Log.e("ToneDetail", "Failed to fetch models: ${e.message}")
-                if (e is ApiException && e.code == 401) {
-                    _modelsError.value = "Please login to view and download models"
+                _modelsError.value = if (e is ApiException && e.code == 401) {
+                    "Sign in to TONE3000 to see and download the models."
                 } else {
-                    _modelsError.value = "Failed to load models list"
+                    e.tone3000Message()
                 }
             } finally {
                 _isLoading.value = false
@@ -155,10 +155,10 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     // When _sourcePluginIndex == -1: download only, no auto-load
                 } else {
-                    _error.value = "Failed to download model file"
+                    _downloadStatus.emit("Download failed")
                 }
             } catch (e: Exception) {
-                _error.value = "Download failed: ${e.message}"
+                _downloadStatus.emit("Download failed: ${e.tone3000Message()}")
             } finally {
                 _isLoading.value = false
             }

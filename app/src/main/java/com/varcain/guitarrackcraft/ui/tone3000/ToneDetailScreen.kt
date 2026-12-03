@@ -378,7 +378,7 @@ fun ToneDetailScreen(
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         style = MaterialTheme.typography.bodyMedium
                                     )
-                                    if (modelsError!!.contains("login", ignoreCase = true)) {
+                                    if (modelsError!!.startsWith("Sign in")) {
                                         Button(
                                             onClick = {
                                                 Tone3000Auth.startLogin(context)
@@ -387,7 +387,7 @@ fun ToneDetailScreen(
                                         ) {
                                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Login to TONE3000")
+                                            Text("Sign in to TONE3000")
                                         }
                                     }
                                 }

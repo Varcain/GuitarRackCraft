@@ -143,13 +143,17 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun handleApiError(e: Exception, prefix: String) {
-        val msg = when (e) {
-            is ApiException -> "$prefix: ${e.code} ${e.errorBody ?: "No details"}"
-            is IOException -> "$prefix: Network error - ${e.message}"
-            else -> "$prefix: ${e.message}"
+        // A failed refresh clears the tokens: the session is over, so show
+        // the sign-in prompt instead of an error.
+        if (e is ApiException && e.code == 401 && !tokenManager.hasTokens()) {
+            _isAuthenticated.value = false
+            _user.value = null
+            _tones.value = emptyList()
         }
+        val msg = "$prefix: ${e.tone3000Message()}"
         _error.value = msg
-        _toastMessage.tryEmit(msg)
+        // An empty list shows the error in place; otherwise tell the user.
+        if (_tones.value.isNotEmpty()) _toastMessage.tryEmit(msg)
     }
 
     fun setGearFilter(gear: String?) {
@@ -322,11 +326,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 val userResult = withContext(Dispatchers.IO) { api.getUser() }
                 _user.value = userResult
             } catch (e: Exception) {
-                // If fetching user fails, maybe tokens are invalid
-                if (e is ApiException && e.code == 401) {
-                    logout()
-                }
-                handleApiError(e, "Fetch user failed")
+                handleApiError(e, "Couldn't load your TONE3000 account")
             }
         }
     }
@@ -357,7 +357,8 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 fetchUser()
                 searchTones() // Refresh search with auth
             } catch (e: Exception) {
-                handleApiError(e, "Authentication failed")
+                // Signed out, the screen shows the sign-in prompt, not _error.
+                _toastMessage.emit("Sign-in failed: ${e.tone3000Message()}")
             } finally {
                 _isLoading.value = false
             }
@@ -368,12 +369,16 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         tokenManager.clear()
         _isAuthenticated.value = false
         _user.value = null
+        _tones.value = emptyList()
+        _error.value = null
         _toastMessage.tryEmit("Logged out")
-        searchTones()
     }
 
     fun searchTones(query: String = "") {
         currentQuery = query
+        // Every TONE3000 endpoint needs a session; signed out, the screen
+        // shows the sign-in prompt instead of a 401.
+        if (!tokenManager.hasTokens()) return
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
