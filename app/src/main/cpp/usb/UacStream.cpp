@@ -87,8 +87,9 @@ const PerfHintApi& getPerfHintApi() {
     return api;
 }
 
-// Compute the top-2 highest-clocked core set on heterogeneous SoCs so the RT thread
-// stays off both the little cluster AND the crowded mid cluster where EAS puts UI/system tasks.
+// Compute the non-little-core cpu_set on heterogeneous SoCs so the RT thread stays off the
+// slowest efficiency cores. Keep it wide: when a higher-priority RT task (SurfaceFlinger, HWC,
+// crtc_commit, SensorService) takes our core, RT push/pull can only move us within this mask.
 unsigned long computeFastCoreSet(cpu_set_t& outSet) {
     CPU_ZERO(&outSet);
     long n = sysconf(_SC_NPROCESSORS_ONLN);
@@ -114,21 +115,11 @@ unsigned long computeFastCoreSet(cpu_set_t& outSet) {
     }
     if (highest <= 0 || lowest >= highest) return 0;
 
-    int order[64];
-    for (int i = 0; i < count; ++i) order[i] = i;
-    std::sort(order, order + count, [&](int a, int b) {
-        if (maxFreq[a] != maxFreq[b]) return maxFreq[a] > maxFreq[b];
-        return a > b;
-    });
-
     unsigned long mask = 0;
-    int picked = 0;
-    for (int k = 0; k < count && picked < 2; ++k) {
-        int cpu = order[k];
-        if (maxFreq[cpu] > lowest) {
-            CPU_SET(cpu, &outSet);
-            if (cpu < 64) mask |= (1UL << cpu);
-            ++picked;
+    for (int i = 0; i < count; ++i) {
+        if (maxFreq[i] > lowest) {
+            CPU_SET(i, &outSet);
+            if (i < 64) mask |= (1UL << i);
         }
     }
     return mask;
