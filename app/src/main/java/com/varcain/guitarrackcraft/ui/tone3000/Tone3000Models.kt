@@ -86,6 +86,12 @@ data class Session(
     val token_type: String
 ) : Serializable
 
+/** A tag with its public tone count, from GET /tags. */
+data class PublicTag(
+    val name: String,
+    val tones_count: Int = 0
+) : Serializable
+
 data class User(
     val id: String,
     val username: String,
@@ -127,16 +133,20 @@ enum class Platform(val value: String, val displayName: String) {
 
 enum class Gear(val value: String, val displayName: String) {
     AMP("amp", "Amp"),
-    AMP_CAB("amp-cab", "Amp Cab"),
-    FULL_RIG("full-rig", "Full Rig"),
+    AMP_CAB("amp-cab", "Amp + Cab"),
+    CAB("cab", "Cab"),
     PEDAL("pedal", "Pedal"),
     OUTBOARD("outboard", "Outboard"),
-    IR("ir", "IR");
+    SPACE("space", "Space"),
+    EXPERIMENTAL("experimental", "Experimental");
 
     companion object {
         fun fromString(value: String?): String {
             if (value == null) return "Unknown"
-            return values().find { it.value.lowercase() == value.lowercase() }?.displayName ?: value.replaceFirstChar { it.uppercase() }
+            // full-rig is the deprecated name of amp-cab
+            val normalized = if (value.equals("full-rig", ignoreCase = true)) "amp-cab" else value
+            return values().find { it.value.equals(normalized, ignoreCase = true) }?.displayName
+                ?: value.replaceFirstChar { it.uppercase() }
         }
     }
 }

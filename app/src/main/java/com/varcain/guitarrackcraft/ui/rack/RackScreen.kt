@@ -1955,7 +1955,6 @@ fun PluginCard(
                         pluginInfo.id.contains("aidadsp") -> "aida-x"
                         else -> null
                     }
-                    val initialTag = if (initialPlatform == "aida-x") "aida-x" else null
                     ModelPicker(
                         pluginIndex = pluginIndex,
                         viewModel = viewModel,
@@ -1965,7 +1964,7 @@ fun PluginCard(
                         onModelFilesChanged = { modelFiles = it },
                         onNavigateToTone3000 = {
                             val sourceSlot = modelConfig.propertyUri.substringAfterLast('#', "").ifEmpty { null }
-                            onNavigateToTone3000(initialTag, null, initialPlatform, pluginIndex, sourceSlot)
+                            onNavigateToTone3000(null, null, initialPlatform, pluginIndex, sourceSlot)
                         }
                     )
                 }
@@ -2617,10 +2616,9 @@ private fun X11FilePickerDialog(
                 config.title.contains("Impulse Response") -> "ir"
                 else -> null
             }
-            val initialTag = if (initialPlatform == "aida-x") "aida-x" else null
             val initialGear = if (config.title.contains("Impulse Response")) "ir" else null
             val sourceSlot = sourcePropertyUri.substringAfterLast('#', "").ifEmpty { null }
-            onNavigateToTone3000(initialTag, initialGear, initialPlatform, sourcePluginIndex, sourceSlot)
+            onNavigateToTone3000(null, initialGear, initialPlatform, sourcePluginIndex, sourceSlot)
         },
         onDismiss = onDismiss
     )

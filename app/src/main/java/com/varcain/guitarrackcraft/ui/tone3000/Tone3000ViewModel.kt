@@ -27,8 +27,12 @@ import androidx.lifecycle.viewModelScope
 import com.varcain.guitarrackcraft.engine.NativeEngine
 import com.varcain.guitarrackcraft.engine.RackManager
 import com.varcain.guitarrackcraft.engine.X11Bridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -45,16 +49,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     val toastMessage = _toastMessage.asSharedFlow()
 
     private val _tones = MutableStateFlow<List<Tone>>(emptyList())
-    // Note: API doesn't support platform filter, so we filter locally
-    private val _selectedPlatform = MutableStateFlow<Platform?>(null)
-    val selectedPlatform: StateFlow<Platform?> = _selectedPlatform
-
-    val tones: StateFlow<List<Tone>> = combine(_tones, _selectedPlatform) { tones, platform ->
-        if (platform == null) tones
-        else tones.filter { tone ->
-            tone.formatValue()?.lowercase() == platform.value.lowercase()
-        }
-    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val tones: StateFlow<List<Tone>> = _tones
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
@@ -68,24 +63,40 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     private val _isAuthenticated = MutableStateFlow(tokenManager.hasTokens())
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated
 
-    // Filters
+    // Search filters, all applied by /tones/search
+    private val _selectedPlatform = MutableStateFlow<Platform?>(null)
+    val selectedPlatform: StateFlow<Platform?> = _selectedPlatform
+
+    /** Set when the plugin slot TONE3000 was opened from takes only one format. */
+    private val _formatLocked = MutableStateFlow(false)
+    val formatLocked: StateFlow<Boolean> = _formatLocked
+
     private val _selectedGear = MutableStateFlow<String?>(null)
     val selectedGear: StateFlow<String?> = _selectedGear
 
     private val _selectedTags = MutableStateFlow<Set<String>>(emptySet())
     val selectedTags: StateFlow<Set<String>> = _selectedTags
 
+    /** Most used TONE3000 tags, fetched when the filters are first opened. */
+    private val _popularTags = MutableStateFlow<List<String>>(emptyList())
+    val popularTags: StateFlow<List<String>> = _popularTags
+
     private val _selectedSizes = MutableStateFlow<Set<String>>(emptySet())
     val selectedSizes: StateFlow<Set<String>> = _selectedSizes
 
-    private val _selectedArchitecture = MutableStateFlow<Architecture?>(null)
-    val selectedArchitecture: StateFlow<Architecture?> = _selectedArchitecture
+    /** The API has no "any": omitting architecture means A2, so A2 is the default. */
+    private val _selectedArchitecture = MutableStateFlow(Architecture.A2)
+    val selectedArchitecture: StateFlow<Architecture> = _selectedArchitecture
 
-    private val _isCalibrated = MutableStateFlow<Boolean?>(null)
-    val isCalibrated: StateFlow<Boolean?> = _isCalibrated
+    private val _calibratedOnly = MutableStateFlow(false)
+    val calibratedOnly: StateFlow<Boolean> = _calibratedOnly
 
-    private val _selectedSort = MutableStateFlow(TonesSort.BEST_MATCH)
-    val selectedSort: StateFlow<TonesSort> = _selectedSort
+    private val _verifiedOnly = MutableStateFlow(false)
+    val verifiedOnly: StateFlow<Boolean> = _verifiedOnly
+
+    /** null: the API's default, trending, or best match for a text query. */
+    private val _selectedSort = MutableStateFlow<TonesSort?>(null)
+    val selectedSort: StateFlow<TonesSort?> = _selectedSort
 
     // Model selection dialog
     private val _modelsForTone = MutableStateFlow<Pair<Tone, List<Model>>?>(null)
@@ -110,20 +121,28 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
     private var currentPage = 1
     private var totalPages = 1
     private var currentQuery = ""
+    private var searchJob: Job? = null
+    private var pageJob: Job? = null
+    private var filtersInitialized = false
 
-    fun initFilters(initialTag: String?, initialGear: String?, initialPlatform: String? = null) {
+    /**
+     * Apply the filters the screen was opened with, once: the screen comes
+     * back into composition when the user returns from a tone's details, and
+     * must keep their filters and results then.
+     */
+    fun initFilters(initialTag: String?, initialGear: String?, initialPlatform: String?, lockFormat: Boolean) {
+        if (filtersInitialized) return
+        filtersInitialized = true
         _selectedGear.value = when (initialGear) {
-            "ir" -> null
+            "ir" -> null  // ir is not a gear any more, it is format=ir
             "full-rig" -> "amp-cab"
             else -> initialGear
         }
         _selectedPlatform.value = initialPlatform?.let { platformValue ->
-            Platform.values().find { it.value.lowercase() == platformValue.lowercase() }
-        } ?: if (initialGear == "ir") {
-            Platform.IR
-        } else {
-            null
-        }
+            Platform.values().find { it.value.equals(platformValue, ignoreCase = true) }
+        } ?: if (initialGear == "ir") Platform.IR else null
+        // A plugin slot only loads its own format, so don't offer others.
+        _formatLocked.value = lockFormat && _selectedPlatform.value != null
         _selectedTags.value = initialTag?.split(",")?.toSet() ?: emptySet()
         searchTones()
     }
@@ -158,52 +177,73 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
 
     fun setGearFilter(gear: String?) {
         _selectedGear.value = if (gear == "full-rig") "amp-cab" else gear
-        searchTones(currentQuery)
+        searchTones()
     }
 
     fun setPlatformFilter(platform: Platform?) {
+        if (_formatLocked.value) return
         _selectedPlatform.value = platform
-        searchTones(currentQuery)
+        searchTones()
     }
 
     fun toggleTag(tag: String) {
-        val current = _selectedTags.value.toMutableSet()
-        if (current.contains(tag)) current.remove(tag) else current.add(tag)
-        _selectedTags.value = current
-        searchTones(currentQuery)
+        _selectedTags.value = _selectedTags.value.let { if (tag in it) it - tag else it + tag }
+        searchTones()
     }
 
     fun toggleSize(size: String) {
-        val current = _selectedSizes.value.toMutableSet()
-        if (current.contains(size)) current.remove(size) else current.add(size)
-        _selectedSizes.value = current
-        searchTones(currentQuery)
+        _selectedSizes.value = _selectedSizes.value.let { if (size in it) it - size else it + size }
+        searchTones()
     }
 
-    fun setArchitectureFilter(architecture: Architecture?) {
+    fun setArchitectureFilter(architecture: Architecture) {
         _selectedArchitecture.value = architecture
-        searchTones(currentQuery)
+        searchTones()
     }
 
-    fun setCalibrated(calibrated: Boolean?) {
-        _isCalibrated.value = calibrated
-        searchTones(currentQuery)
+    fun setCalibratedOnly(only: Boolean) {
+        _calibratedOnly.value = only
+        searchTones()
     }
 
-    fun setSort(sort: TonesSort) {
+    fun setVerifiedOnly(only: Boolean) {
+        _verifiedOnly.value = only
+        searchTones()
+    }
+
+    fun setSort(sort: TonesSort?) {
         _selectedSort.value = sort
-        searchTones(currentQuery)
+        searchTones()
     }
+
+    /** The sort the results are in: the chosen one, or the API's default. */
+    fun effectiveSort(): TonesSort =
+        _selectedSort.value ?: if (currentQuery.isBlank()) TonesSort.TRENDING else TonesSort.BEST_MATCH
 
     fun clearFilters() {
         _selectedGear.value = null
-        _selectedPlatform.value = null
+        if (!_formatLocked.value) _selectedPlatform.value = null
         _selectedTags.value = emptySet()
         _selectedSizes.value = emptySet()
-        _selectedArchitecture.value = null
-        _isCalibrated.value = null
-        _selectedSort.value = TonesSort.BEST_MATCH
-        searchTones(currentQuery)
+        _selectedArchitecture.value = Architecture.A2
+        _calibratedOnly.value = false
+        _verifiedOnly.value = false
+        searchTones()
+    }
+
+    fun loadPopularTags() {
+        if (_popularTags.value.isNotEmpty() || !tokenManager.hasTokens()) return
+        viewModelScope.launch {
+            try {
+                // Tags like "nam" or "ir" only repeat the format filter.
+                val formats = Platform.values().map { it.value }
+                _popularTags.value = withContext(Dispatchers.IO) { api.getPopularTags() }
+                    .map { it.name }
+                    .filter { it.lowercase() !in formats }
+            } catch (e: Exception) {
+                Log.w("Tone3000ViewModel", "Couldn't load tags: ${e.message}")
+            }
+        }
     }
 
     fun requestModelList(tone: Tone) {
@@ -213,7 +253,7 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
                 val architecture = _selectedArchitecture.value
                 val pageSize = tone.modelCountFor(architecture).coerceIn(10, 100)
                 val models = withContext(Dispatchers.IO) {
-                    api.getModels(tone.id, pageSize, architecture?.value)
+                    api.getModels(tone.id, pageSize, architecture.value)
                 }
                 if (models.isNullOrEmpty()) {
                     _toastMessage.emit("No models found for this tone")
@@ -374,135 +414,76 @@ class Tone3000ViewModel(application: Application) : AndroidViewModel(application
         _toastMessage.tryEmit("Logged out")
     }
 
-    fun searchTones(query: String = "") {
+    /** Search as the user types, once they pause: search is rate-limited. */
+    fun onQueryChanged(query: String) = searchTones(query, debounceMs = 400)
+
+    /** Start over from page 1; replaces any search or page load in flight. */
+    fun searchTones(query: String = currentQuery, debounceMs: Long = 0) {
         currentQuery = query
+        searchJob?.cancel()
+        pageJob?.cancel()
         // Every TONE3000 endpoint needs a session; signed out, the screen
         // shows the sign-in prompt instead of a 401.
         if (!tokenManager.hasTokens()) return
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
+            delay(debounceMs)
             _isLoading.value = true
             _error.value = null
-            currentPage = 1
-            
-            val effectiveQuery = if (_selectedTags.value.isEmpty()) {
-                query
-            } else {
-                val tagsString = _selectedTags.value.joinToString(" ")
-                if (query.isEmpty()) tagsString else "$query $tagsString"
-            }
-
             try {
-                val result = withContext(Dispatchers.IO) {
-                    api.searchTones(
-                        query = effectiveQuery,
-                        page = currentPage,
-                        pageSize = 25,
-                        gear = _selectedGear.value,
-                        sizes = if (_selectedSizes.value.isEmpty()) null else _selectedSizes.value.joinToString("-"),
-                        format = _selectedPlatform.value?.value,
-                        architecture = _selectedArchitecture.value?.value,
-                        calibrated = _isCalibrated.value,
-                        sort = _selectedSort.value.value
-                    )
-                }
-
-                if (result != null) {
-                    _tones.value = result.data
-                    totalPages = result.total_pages
-                    
-                    // If we have a platform filter and didn't get enough results, load more
-                    val platform = _selectedPlatform.value
-                    if (platform != null) {
-                        var currentFilteredCount = result.data.count { it.formatValue()?.lowercase() == platform.value.lowercase() }
-                        while (currentFilteredCount < 10 && currentPage < totalPages) {
-                            currentPage++
-                            val nextPageResult = withContext(Dispatchers.IO) {
-                                api.searchTones(
-                                    query = effectiveQuery,
-                                    page = currentPage,
-                                    pageSize = 25,
-                                    gear = _selectedGear.value,
-                                    sizes = if (_selectedSizes.value.isEmpty()) null else _selectedSizes.value.joinToString("-"),
-                                    format = _selectedPlatform.value?.value,
-                                    architecture = _selectedArchitecture.value?.value,
-                                    calibrated = _isCalibrated.value,
-                                    sort = _selectedSort.value.value
-                                )
-                            }
-                            if (nextPageResult != null) {
-                                _tones.value = _tones.value + nextPageResult.data
-                                currentFilteredCount += nextPageResult.data.count { it.formatValue()?.lowercase() == platform.value.lowercase() }
-                            } else {
-                                break
-                            }
-                        }
-                    }
-                } else {
-                    _error.value = "Failed to load tones (no data)"
-                }
+                val result = withContext(Dispatchers.IO) { fetchPage(1) }
+                currentPage = 1
+                totalPages = result.total_pages
+                _tones.value = result.data
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e, "Failed to load tones")
+                _tones.value = emptyList()
+                handleApiError(e, "Couldn't load tones")
             } finally {
-                _isLoading.value = false
+                // A superseded search must not clear the next one's spinner.
+                if (isActive) _isLoading.value = false
             }
         }
     }
 
     fun loadNextPage() {
-        if (_isLoading.value || currentPage >= totalPages) return
-
-        viewModelScope.launch {
+        if (_isLoading.value || currentPage >= totalPages || !tokenManager.hasTokens()) return
+        pageJob = viewModelScope.launch {
             _isLoading.value = true
-            
-            val effectiveQuery = if (_selectedTags.value.isEmpty()) {
-                currentQuery
-            } else {
-                val tagsString = _selectedTags.value.joinToString(" ")
-                if (currentQuery.isEmpty()) tagsString else "$currentQuery $tagsString"
-            }
-
             try {
-                var moreNeeded = true
-                val platform = _selectedPlatform.value
-                
-                while (moreNeeded && currentPage < totalPages) {
-                    currentPage++
-                    val result = withContext(Dispatchers.IO) {
-                        api.searchTones(
-                            query = effectiveQuery,
-                            page = currentPage,
-                            pageSize = 25,
-                            gear = _selectedGear.value,
-                            sizes = if (_selectedSizes.value.isEmpty()) null else _selectedSizes.value.joinToString("-"),
-                            format = _selectedPlatform.value?.value,
-                            architecture = _selectedArchitecture.value?.value,
-                            calibrated = _isCalibrated.value,
-                            sort = _selectedSort.value.value
-                        )
-                    }
-
-                    if (result != null) {
-                        _tones.value = _tones.value + result.data
-                        
-                        // If no platform filter, one page is enough.
-                        // If platform filter active, continue until we get at least some matches
-                        if (platform == null) {
-                            moreNeeded = false
-                        } else {
-                            val newMatches = result.data.count { it.formatValue()?.lowercase() == platform.value.lowercase() }
-                            if (newMatches > 0) {
-                                moreNeeded = false
-                            }
-                        }
-                    } else {
-                        moreNeeded = false
-                    }
-                }
+                val result = withContext(Dispatchers.IO) { fetchPage(currentPage + 1) }
+                currentPage++
+                totalPages = result.total_pages
+                // Results can shift between pages; don't list a tone twice.
+                val shown = _tones.value.mapTo(HashSet()) { it.id }
+                _tones.value = _tones.value + result.data.filter { it.id !in shown }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e, "Failed to load more tones")
+                handleApiError(e, "Couldn't load more tones")
             } finally {
-                _isLoading.value = false
+                if (isActive) _isLoading.value = false
             }
         }
+    }
+
+    private fun fetchPage(page: Int): PaginatedResponse<List<Tone>> =
+        api.searchTones(
+            query = currentQuery,
+            page = page,
+            pageSize = PAGE_SIZE,
+            gear = _selectedGear.value,
+            tags = _selectedTags.value.joinToString("_").ifEmpty { null },
+            sizes = _selectedSizes.value.joinToString("_").ifEmpty { null },
+            format = _selectedPlatform.value?.value,
+            architecture = _selectedArchitecture.value.value,
+            calibrated = _calibratedOnly.value,
+            verified = _verifiedOnly.value,
+            sort = _selectedSort.value?.value
+        ) ?: throw IOException("Empty search response")
+
+    private companion object {
+        /** The most /tones/search returns per page. */
+        const val PAGE_SIZE = 25
     }
 }

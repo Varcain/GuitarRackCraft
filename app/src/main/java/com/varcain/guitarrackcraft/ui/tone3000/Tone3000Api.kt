@@ -199,15 +199,21 @@ class Tone3000Api(private val tokenManager: TokenManager) {
     }
 
     @Throws(ApiException::class, IOException::class)
+    /**
+     * GET /tones/search. Multiple gears, tags and sizes are separated by _.
+     * TONE3000 rate-limits this endpoint heavily, so callers debounce it.
+     */
     fun searchTones(
         query: String = "",
         page: Int = 1,
         pageSize: Int = 10,
         gear: String? = null,
+        tags: String? = null,
         sizes: String? = null,
         format: String? = null,
         architecture: String? = null,
-        calibrated: Boolean? = null,
+        calibrated: Boolean = false,
+        verified: Boolean = false,
         sort: String? = null
     ): PaginatedResponse<List<Tone>>? {
         val urlBuilder = "$baseUrl/tones/search".toHttpUrlOrNull()?.newBuilder() ?: return null
@@ -215,10 +221,13 @@ class Tone3000Api(private val tokenManager: TokenManager) {
         urlBuilder.addQueryParameter("page", page.toString())
         urlBuilder.addQueryParameter("page_size", pageSize.toString())
         if (!gear.isNullOrEmpty()) urlBuilder.addQueryParameter("gears", normalizeGearFilter(gear))
+        if (!tags.isNullOrEmpty()) urlBuilder.addQueryParameter("tags", tags)
         if (!sizes.isNullOrEmpty()) urlBuilder.addQueryParameter("sizes", sizes)
         if (!format.isNullOrEmpty()) urlBuilder.addQueryParameter("format", format)
         if (!architecture.isNullOrEmpty()) urlBuilder.addQueryParameter("architecture", architecture)
-        if (calibrated != null) urlBuilder.addQueryParameter("calibrated", calibrated.toString())
+        // Both filters only take true; false would not mean "exclude".
+        if (calibrated) urlBuilder.addQueryParameter("calibrated", "true")
+        if (verified) urlBuilder.addQueryParameter("verified", "true")
         if (!sort.isNullOrEmpty()) urlBuilder.addQueryParameter("sort", sort)
         
         val request = Request.Builder().url(urlBuilder.build()).build()
@@ -245,6 +254,23 @@ class Tone3000Api(private val tokenManager: TokenManager) {
             if (e is ApiException) throw e
             Log.e(tag, "searchTones exception", e)
             throw e
+        }
+    }
+
+    /** The most used tags (GET /tags, ordered by tone count). */
+    @Throws(ApiException::class, IOException::class)
+    fun getPopularTags(pageSize: Int = 25): List<PublicTag> {
+        val url = "$baseUrl/tags".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("page_size", pageSize.toString())
+            .build()
+        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            val responseBody = response.body?.string()
+            if (!response.isSuccessful) {
+                Log.e(tag, "getPopularTags failed: ${response.code} - $responseBody")
+                throw ApiException(response.code, responseBody)
+            }
+            val type = object : TypeToken<PaginatedResponse<List<PublicTag>>>() {}.type
+            return gson.fromJson<PaginatedResponse<List<PublicTag>>>(responseBody, type).data
         }
     }
 

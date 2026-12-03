@@ -23,6 +23,8 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -79,7 +81,10 @@ fun Tone3000Screen(
     val selectedTags by viewModel.selectedTags.collectAsState()
     val selectedSizes by viewModel.selectedSizes.collectAsState()
     val selectedArchitecture by viewModel.selectedArchitecture.collectAsState()
-    val isCalibrated by viewModel.isCalibrated.collectAsState()
+    val calibratedOnly by viewModel.calibratedOnly.collectAsState()
+    val verifiedOnly by viewModel.verifiedOnly.collectAsState()
+    val formatLocked by viewModel.formatLocked.collectAsState()
+    val popularTags by viewModel.popularTags.collectAsState()
     val selectedSort by viewModel.selectedSort.collectAsState()
     val modelsForTone by viewModel.modelsForTone.collectAsState()
     val downloadedIds by viewModel.downloadedModelIds.collectAsState()
@@ -94,7 +99,7 @@ fun Tone3000Screen(
     }
 
     LaunchedEffect(initialTag, initialGear, initialPlatform) {
-        viewModel.initFilters(initialTag, initialGear, initialPlatform)
+        viewModel.initFilters(initialTag, initialGear, initialPlatform, lockFormat = sourcePluginIndex >= 0)
     }
 
     LaunchedEffect(Unit) {
@@ -111,11 +116,13 @@ fun Tone3000Screen(
 
     var searchQuery by remember { mutableStateOf("") }
 
+    // A locked format and the default A2 are not choices the user made.
     val activeFilterCount = listOfNotNull(
         selectedGear,
-        selectedPlatform,
-        selectedArchitecture,
-        isCalibrated
+        selectedPlatform.takeUnless { formatLocked },
+        selectedArchitecture.takeUnless { it == Architecture.A2 },
+        true.takeIf { calibratedOnly },
+        true.takeIf { verifiedOnly }
     ).size + selectedTags.size + selectedSizes.size
 
     Scaffold(
@@ -184,7 +191,7 @@ fun Tone3000Screen(
                     value = searchQuery,
                     onValueChange = {
                         searchQuery = it
-                        viewModel.searchTones(it)
+                        viewModel.onQueryChanged(it)
                     },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Search tones...") },
@@ -207,7 +214,10 @@ fun Tone3000Screen(
 
                 // Filter button with badge
                 Box {
-                    IconButton(onClick = { showFilterSheet = true }) {
+                    IconButton(onClick = {
+                        viewModel.loadPopularTags()
+                        showFilterSheet = true
+                    }) {
                         Icon(
                             Icons.Default.FilterList,
                             contentDescription = "Filters",
@@ -237,12 +247,16 @@ fun Tone3000Screen(
                         expanded = showSortMenu,
                         onDismissRequest = { showSortMenu = false }
                     ) {
-                        TonesSort.values().forEach { sort ->
+                        val effectiveSort = viewModel.effectiveSort()
+                        listOf(
+                            TonesSort.TRENDING, TonesSort.BEST_MATCH, TonesSort.NEWEST,
+                            TonesSort.DOWNLOADS_ALL_TIME, TonesSort.OLDEST
+                        ).forEach { sort ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         text = sort.displayName,
-                                        fontWeight = if (selectedSort == sort) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (effectiveSort == sort) FontWeight.Bold else FontWeight.Normal
                                     )
                                 },
                                 onClick = {
@@ -250,7 +264,7 @@ fun Tone3000Screen(
                                     viewModel.setSort(sort)
                                 },
                                 leadingIcon = {
-                                    if (selectedSort == sort) {
+                                    if (effectiveSort == sort) {
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -326,6 +340,22 @@ fun Tone3000Screen(
                         }
                     }
                 }
+            } else if (tones.isEmpty() && !isLoading) {
+                // Nothing matched
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(32.dp)
+                    ) {
+                        Text("No tones found", style = MaterialTheme.typography.titleMedium)
+                        if (activeFilterCount > 0) {
+                            FilledTonalButton(onClick = { viewModel.clearFilters() }) {
+                                Text("Clear filters")
+                            }
+                        }
+                    }
+                }
             } else {
                 // Tone list
                 val listState = rememberLazyListState()
@@ -354,7 +384,7 @@ fun Tone3000Screen(
                             tone = tone,
                             architecture = selectedArchitecture,
                             onDownload = { viewModel.requestModelList(tone) },
-                            onClick = { onNavigateToDetail(tone, selectedArchitecture?.value) }
+                            onClick = { onNavigateToDetail(tone, selectedArchitecture.value) }
                         )
                     }
 
@@ -387,6 +417,7 @@ fun Tone3000Screen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp)
             ) {
@@ -405,27 +436,6 @@ fun Tone3000Screen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                FilterSection(title = "Gear") {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            "amp" to "Amp Head",
-                            "amp-cab" to "Amp Cab / Combo",
-                            "pedal" to "Pedal",
-                            "outboard" to "Outboard"
-                        ).forEach { (value, label) ->
-                            FilterChip(
-                                selected = selectedGear == value,
-                                onClick = { viewModel.setGearFilter(if (selectedGear == value) null else value) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-
                 FilterSection(title = "Format") {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -435,76 +445,102 @@ fun Tone3000Screen(
                         Platform.values().forEach { platform ->
                             FilterChip(
                                 selected = selectedPlatform == platform,
+                                enabled = !formatLocked || selectedPlatform == platform,
                                 onClick = { viewModel.setPlatformFilter(if (selectedPlatform == platform) null else platform) },
                                 label = { Text(platform.displayName) }
                             )
                         }
                     }
+                    if (formatLocked) {
+                        Text(
+                            text = "Set by the plugin slot you came from",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
 
-                FilterSection(title = "Tags") {
+                FilterSection(title = "Gear") {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("nam", "aida-x", "ir", "metal", "high-gain", "rock", "crunch", "distortion", "clean").forEach { tag ->
+                        Gear.values().forEach { gear ->
                             FilterChip(
-                                selected = selectedTags.contains(tag),
-                                onClick = { viewModel.toggleTag(tag) },
-                                label = { Text(tag) }
+                                selected = selectedGear == gear.value,
+                                onClick = { viewModel.setGearFilter(if (selectedGear == gear.value) null else gear.value) },
+                                label = { Text(gear.displayName) }
                             )
                         }
                     }
                 }
 
-                FilterSection(title = "Model Size") {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("standard", "lite", "feather", "nano", "custom").forEach { size ->
-                            FilterChip(
-                                selected = selectedSizes.contains(size),
-                                onClick = { viewModel.toggleSize(size) },
-                                label = { Text(ModelSize.fromString(size)) }
-                            )
+                if (selectedPlatform == null || selectedPlatform == Platform.NAM) {
+                    FilterSection(title = "NAM architecture") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Architecture.values().forEach { architecture ->
+                                FilterChip(
+                                    selected = selectedArchitecture == architecture,
+                                    onClick = { viewModel.setArchitectureFilter(architecture) },
+                                    label = { Text(architecture.displayName) }
+                                )
+                            }
+                        }
+                    }
+
+                    FilterSection(title = "Model size") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ModelSize.values().forEach { size ->
+                                FilterChip(
+                                    selected = selectedSizes.contains(size.value),
+                                    onClick = { viewModel.toggleSize(size.value) },
+                                    label = { Text(size.displayName) }
+                                )
+                            }
                         }
                     }
                 }
 
-                FilterSection(title = "Architecture") {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Architecture.values().forEach { architecture ->
-                            FilterChip(
-                                selected = selectedArchitecture == architecture,
-                                onClick = {
-                                    viewModel.setArchitectureFilter(
-                                        if (selectedArchitecture == architecture) null else architecture
-                                    )
-                                },
-                                label = { Text(architecture.displayName) }
-                            )
+                if (popularTags.isNotEmpty() || selectedTags.isNotEmpty()) {
+                    FilterSection(title = "Tags") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Selected first, so they stay visible while the list loads.
+                            (selectedTags + popularTags).forEach { tag ->
+                                FilterChip(
+                                    selected = selectedTags.contains(tag),
+                                    onClick = { viewModel.toggleTag(tag) },
+                                    label = { Text(tag) }
+                                )
+                            }
                         }
                     }
                 }
 
-                FilterSection(title = "Calibrated") {
+                FilterSection(title = "Only") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = isCalibrated == true,
-                            onClick = { viewModel.setCalibrated(if (isCalibrated == true) null else true) },
-                            label = { Text("Yes") }
+                            selected = calibratedOnly,
+                            onClick = { viewModel.setCalibratedOnly(!calibratedOnly) },
+                            label = { Text("Calibrated") }
                         )
                         FilterChip(
-                            selected = isCalibrated == false,
-                            onClick = { viewModel.setCalibrated(if (isCalibrated == false) null else false) },
-                            label = { Text("No") }
+                            selected = verifiedOnly,
+                            onClick = { viewModel.setVerifiedOnly(!verifiedOnly) },
+                            label = { Text("Verified creators") }
                         )
                     }
                 }
