@@ -86,9 +86,10 @@ const PerfHintApi& getPerfHintApi() {
     return api;
 }
 
-// Keep the RT thread off the slowest little-core cluster on heterogeneous SoCs
-// while allowing all mid/big/prime cores so it doesn't contend with Wine on just 2 cores.
-unsigned long pinToFastCores() {
+// Compute the non-little-core cpu_set on heterogeneous SoCs so the RT thread stays off
+// the slowest efficiency cores without contending with Wine on just 2 cores.
+unsigned long computeFastCoreSet(cpu_set_t& outSet) {
+    CPU_ZERO(&outSet);
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     int count = (n > 0 && n <= 64) ? static_cast<int>(n) : 0;
     if (count <= 2) return 0;
@@ -112,17 +113,25 @@ unsigned long pinToFastCores() {
     }
     if (highest <= 0 || lowest >= highest) return 0;
 
-    cpu_set_t set;
-    CPU_ZERO(&set);
     unsigned long mask = 0;
     for (int i = 0; i < count; ++i) {
         if (maxFreq[i] > lowest) {
-            CPU_SET(i, &set);
+            CPU_SET(i, &outSet);
             if (i < 64) mask |= (1UL << i);
         }
     }
-    if (mask == 0) return 0;
-    return (sched_setaffinity(0, sizeof(set), &set) == 0) ? mask : 0;
+    return mask;
+}
+
+unsigned long getCurrentAffinityMask() {
+    cpu_set_t cur;
+    CPU_ZERO(&cur);
+    if (sched_getaffinity(0, sizeof(cur), &cur) != 0) return 0;
+    unsigned long mask = 0;
+    for (int i = 0; i < 64; ++i) {
+        if (CPU_ISSET(i, &cur)) mask |= (1UL << i);
+    }
+    return mask;
 }
 
 int usbControlTransfer(int fd,
@@ -855,11 +864,6 @@ void UacStream::ioThreadFunc() {
         LOGW("setpriority(-19) failed: errno=%d", errno);
     }
 
-    unsigned long coreMask = pinToFastCores();
-    if (coreMask != 0) {
-        LOGI("grc-uac-rt tid=%ld pinned to fast cores mask=0x%lx", tid, coreMask);
-    }
-
     // Create ADPF PerformanceHint session (API 33+) so Android lifts uclamp.min
     // and avoids multi-millisecond runqueue/DVFS stalls on our 1 ms USB cadence.
     const auto& perfApi = getPerfHintApi();
@@ -875,6 +879,14 @@ void UacStream::ioThreadFunc() {
                      tid, static_cast<long long>(kPerfTargetNs));
             }
         }
+    }
+
+    // Pin after ADPF session attach, and remember the mask so we can re-assert it
+    // whenever Android cpuset transitions (top-app/foreground/screen) wipe Cpus_allowed.
+    cpu_set_t fastCoreSet;
+    const unsigned long fastCoreMask = computeFastCoreSet(fastCoreSet);
+    if (fastCoreMask != 0 && sched_setaffinity(0, sizeof(fastCoreSet), &fastCoreSet) == 0) {
+        LOGI("grc-uac-rt tid=%ld pinned to fast cores mask=0x%lx", tid, fastCoreMask);
     }
 
     // Submit initial Capture (IN) URBs.
@@ -1139,14 +1151,22 @@ void UacStream::ioThreadFunc() {
         double blockMs = (static_cast<double>(blockFrames) / sampleRateD) * 1000.0;
         latencyMs_.store(inUrbMs + blockMs + ringMs + outUrbsMs, std::memory_order_relaxed);
 
-        // Rate-limited 1-second diagnostics
+        // Rate-limited 1-second diagnostics & affinity guard
         if (wakeNs - statsStartNs >= 1'000'000'000LL) {
-            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outErr=%u starve=%u drop=%u under=%u maxWakeUs=%lld maxWorkUs=%lld batch=[%u,%u] totalXruns=%d",
+            unsigned long curAff = getCurrentAffinityMask();
+            int repinned = 0;
+            if (fastCoreMask != 0 && curAff != fastCoreMask) {
+                if (sched_setaffinity(0, sizeof(fastCoreSet), &fastCoreSet) == 0) {
+                    repinned = 1;
+                }
+            }
+            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outErr=%u starve=%u drop=%u under=%u maxWakeUs=%lld maxWorkUs=%lld batch=[%u,%u] cpu=%d aff=0x%lx repin=%d totalXruns=%d",
                  statInFrames, statOutFrames,
                  statRingMin == UINT32_MAX ? 0u : statRingMin, statRingMax, targetRingFrames_,
                  statInErrs, statLastInStatus, statOutErrs, statOutStarve, statRingDrops, statOutUnders,
                  static_cast<long long>(maxWakeUs), static_cast<long long>(maxWorkUs),
-                 statMaxNIn, statMaxNOut, xrunCount_.load(std::memory_order_relaxed));
+                 statMaxNIn, statMaxNOut, sched_getcpu(), curAff, repinned,
+                 xrunCount_.load(std::memory_order_relaxed));
             statsStartNs = wakeNs;
             statInFrames = 0;
             statOutFrames = 0;
