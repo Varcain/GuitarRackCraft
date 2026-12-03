@@ -21,8 +21,10 @@ package com.varcain.guitarrackcraft.ui.rack
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.varcain.guitarrackcraft.engine.AudioDecoder
 import com.varcain.guitarrackcraft.engine.AudioEngine
 import com.varcain.guitarrackcraft.engine.AudioSettingsManager
 import com.varcain.guitarrackcraft.engine.AudioStreamInfo
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class RackPlugin(
     val index: Int,
@@ -443,29 +446,61 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         updateRackState(forceNewInstanceIds)
     }
 
+    /** Load a WAV the engine reads as is: the app's own recordings. */
     fun loadWav(path: String, fileName: String? = null) {
         viewModelScope.launch {
             try {
                 if (!AudioEngine.isRunning()) {
-                    _errorMessage.value = "Start the engine first to load a WAV file"
+                    _errorMessage.value = "Start the engine first to load audio"
                     return@launch
                 }
-                val success = withContext(Dispatchers.IO) {
-                    WavPlayer.load(path)
-                }
-                if (success) {
-                    _wavLoaded.value = true
-                    _wavDurationSec.value = WavPlayer.getDurationSec()
-                    _wavPositionSec.value = 0.0
-                    _isWavPlaying.value = false
-                    _loadedFileName.value = fileName ?: path.substringAfterLast('/')
-                    _errorMessage.value = null
-                } else {
-                    _errorMessage.value = "Failed to load WAV file"
-                }
+                loadWavNow(path, fileName ?: path.substringAfterLast('/'))
             } catch (e: Exception) {
                 _errorMessage.value = "Failed to load WAV: ${e.message}"
             }
+        }
+    }
+
+    /**
+     * Load an audio file in any format Android reads: decoded to a WAV in
+     * the cache, which the engine reads into memory, so it goes right after.
+     */
+    fun loadAudio(uri: Uri, fileName: String) {
+        viewModelScope.launch {
+            if (!AudioEngine.isRunning()) {
+                _errorMessage.value = "Start the engine first to load audio"
+                return@launch
+            }
+            val cacheDir = getApplication<Application>().cacheDir
+            val decoded = File(cacheDir, "playback.wav")
+            try {
+                withBlockingOperation("Loading $fileName…") {
+                    withContext(Dispatchers.IO) {
+                        // Earlier versions left a copy of every file loaded here
+                        cacheDir.listFiles { f -> f.name.startsWith("wav_playback_") }?.forEach { it.delete() }
+                        AudioDecoder.decodeToWav(getApplication(), uri, decoded)
+                    }
+                    loadWavNow(decoded.absolutePath, fileName)
+                }
+            } catch (e: Exception) {
+                _errorMessage.value = "Can't play $fileName: ${e.message ?: "unsupported format"}"
+            } finally {
+                withContext(Dispatchers.IO) { decoded.delete() }
+            }
+        }
+    }
+
+    private suspend fun loadWavNow(path: String, fileName: String) {
+        val success = withContext(Dispatchers.IO) { WavPlayer.load(path) }
+        if (success) {
+            _wavLoaded.value = true
+            _wavDurationSec.value = WavPlayer.getDurationSec()
+            _wavPositionSec.value = 0.0
+            _isWavPlaying.value = false
+            _loadedFileName.value = fileName
+            _errorMessage.value = null
+        } else {
+            _errorMessage.value = "Failed to load $fileName"
         }
     }
 

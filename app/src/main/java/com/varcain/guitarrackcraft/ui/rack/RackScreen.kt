@@ -317,25 +317,18 @@ fun RackScreen(
     BackHandler(enabled = blockingOperation != null) { }
 
     val scope = rememberCoroutineScope()
-    val wavFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let { selectedUri ->
             scope.launch {
-                val cacheFile = File(context.cacheDir, "wav_playback_${System.currentTimeMillis()}.wav")
-                try {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(selectedUri)?.use { input ->
-                            cacheFile.outputStream().use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                    }
-                    val fileName = selectedUri.lastPathSegment ?: cacheFile.name
-                    viewModel.loadWav(cacheFile.absolutePath, fileName)
-                } catch (e: Exception) {
-                    viewModel.loadWav("")
-                }
+                val fileName = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.query(selectedUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    }.getOrNull()
+                } ?: selectedUri.lastPathSegment ?: "audio"
+                viewModel.loadAudio(selectedUri, fileName)
             }
         }
     }
@@ -680,7 +673,8 @@ fun RackScreen(
             durationSec = wavDurationSec,
             isPlaying = isWavPlaying,
             repeat = wavRepeat,
-            onLoadWav = { wavFilePickerLauncher.launch("audio/*") },
+            // Ogg files are often typed application/ogg
+            onLoadAudio = { audioPickerLauncher.launch(arrayOf("audio/*", "application/ogg")) },
             onLoadRecordings = { showRecordingPicker = true },
             onPlayPause = { if (isWavPlaying) viewModel.wavPause() else viewModel.wavPlay() },
             onRestart = { viewModel.wavRestart() },
@@ -3002,7 +2996,7 @@ private fun WavLoadDialog(
     durationSec: Double,
     isPlaying: Boolean,
     repeat: Boolean,
-    onLoadWav: () -> Unit,
+    onLoadAudio: () -> Unit,
     onLoadRecordings: () -> Unit,
     onPlayPause: () -> Unit,
     onRestart: () -> Unit,
@@ -3024,14 +3018,14 @@ private fun WavLoadDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = onLoadWav,
+                        onClick = onLoadAudio,
                         enabled = isEngineRunning,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Load WAV", style = MaterialTheme.typography.labelMedium)
+                        Text("Load audio", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
                         onClick = onLoadRecordings,
