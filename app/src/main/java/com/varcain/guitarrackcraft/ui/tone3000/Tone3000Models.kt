@@ -98,7 +98,8 @@ data class User(
 data class Model(
     val id: String,
     val name: String,
-    val size: String,
+    /** null for A2 NAM models, which have no size tiers. */
+    val size: String? = null,
     val format: String? = null,
     /** Deprecated TONE3000 response field kept for old cached/API responses. */
     val platform: String? = null,

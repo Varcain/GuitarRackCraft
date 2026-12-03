@@ -486,11 +486,13 @@ fun ModelItem(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToneBadge(
-                        text = ModelSize.fromString(model.size),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    model.size?.let {
+                        ToneBadge(
+                            text = ModelSize.fromString(it),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                     model.formatValue()?.let {
                         ToneBadge(
                             text = Platform.fromString(it),
