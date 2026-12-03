@@ -86,9 +86,8 @@ const PerfHintApi& getPerfHintApi() {
     return api;
 }
 
-// Pin the RT thread to the top 2 highest-clocked cores on heterogeneous SoCs.
-// Limiting to 2 big/prime cores avoids cross-cluster migrations and cold C-state wakes
-// while still giving the scheduler a second core if the prime core is preempted.
+// Keep the RT thread off the slowest little-core cluster on heterogeneous SoCs
+// while allowing all mid/big/prime cores so it doesn't contend with Wine on just 2 cores.
 unsigned long pinToFastCores() {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     int count = (n > 0 && n <= 64) ? static_cast<int>(n) : 0;
@@ -113,24 +112,13 @@ unsigned long pinToFastCores() {
     }
     if (highest <= 0 || lowest >= highest) return 0;
 
-    // Pick the 2 fastest cores (tie-break toward higher core indices, typically big/prime).
-    int order[64];
-    for (int i = 0; i < count; ++i) order[i] = i;
-    std::sort(order, order + count, [&](int a, int b) {
-        if (maxFreq[a] != maxFreq[b]) return maxFreq[a] > maxFreq[b];
-        return a > b;
-    });
-
     cpu_set_t set;
     CPU_ZERO(&set);
     unsigned long mask = 0;
-    int picked = 0;
-    for (int k = 0; k < count && picked < 2; ++k) {
-        int cpu = order[k];
-        if (maxFreq[cpu] > lowest) {
-            CPU_SET(cpu, &set);
-            if (cpu < 64) mask |= (1UL << cpu);
-            ++picked;
+    for (int i = 0; i < count; ++i) {
+        if (maxFreq[i] > lowest) {
+            CPU_SET(i, &set);
+            if (i < 64) mask |= (1UL << i);
         }
     }
     if (mask == 0) return 0;
@@ -535,12 +523,12 @@ bool UacStream::start(int usbFd,
     inPacketsPerUrb_ = std::max(1u, inPps / targetUrbsPerSec);
     outPacketsPerUrb_ = std::max(1u, outPps_ / targetUrbsPerSec);
 
-    // Scale USB OUT queue depth with user's Buffer Size when outUrbDepth == 0
-    // so small buffer sizes genuinely cut USB pipeline latency while large buffers add headroom.
-    uint32_t autoOutDepth = (blockFrames <= 16) ? 2u
-                          : (blockFrames <= 32) ? 3u
-                          : (blockFrames <= 64) ? 4u
-                                                : 6u;
+    // Put OS-jitter headroom in the hardware OUT URB queue (where it prevents USB DAC
+    // starvation pops) while keeping playbackRing_ minimal (~1 URB above blockFrames).
+    uint32_t autoOutDepth = (blockFrames <= 8)  ? 4u
+                          : (blockFrames <= 16) ? 5u
+                          : (blockFrames <= 32) ? 6u
+                                                : 8u;
     outUrbDepth_ = (config.outUrbDepth > 0)
         ? std::clamp(config.outUrbDepth, 2u, 8u)
         : autoOutDepth;
@@ -563,18 +551,12 @@ bool UacStream::start(int usbFd,
         minOutPacketFrames_ = maxOutPacketFrames_;
     }
 
-    // Ring target scaled to blockFrames & actual URB duration:
-    // At exact-divisor block=16 (48/16=3), zero capture remainder lets us target 1 URB (~1ms)
-    // above blockFrames; larger blocks use 1.5-2.5 URBs.
+    // Keep playbackRing_ lean (blockFrames + 1 URB) since outUrbDepth_ carries the
+    // OS-wakeup safety headroom directly inside the xHCI controller.
     uint32_t outUrbsPerSec = std::max(1u, outPps_ / outPacketsPerUrb_);
     uint32_t outFramesPerUrb = (sampleRate + outUrbsPerSec - 1u) / outUrbsPerSec;
     uint32_t urbUnit = std::max(maxOutPacketFrames_, outFramesPerUrb);
-    uint32_t extraRing = (blockFrames <= 16)
-                             ? ((outFramesPerUrb % blockFrames == 0) ? urbUnit : (urbUnit * 3u) / 2u)
-                       : (blockFrames <= 32) ? (urbUnit * 3u) / 2u
-                       : (blockFrames <= 64) ? (urbUnit * 2u)
-                                             : (urbUnit * 5u) / 2u;
-    targetRingFrames_ = blockFrames + extraRing;
+    targetRingFrames_ = blockFrames + urbUnit;
 
     // Size ring buffers with generous headroom (power-of-2 inside RingBuffer).
     size_t ringFramesCap = std::max<size_t>(4096, static_cast<size_t>(blockFrames) * 8);
@@ -816,8 +798,16 @@ void UacStream::refillPlaybackUrb(IsoUrb& iso) {
     uint32_t ringFrames = static_cast<uint32_t>(playbackRing_.available() / 2);
 
     int32_t errorFrames = static_cast<int32_t>(ringFrames) - static_cast<int32_t>(targetRingFrames_);
-    // Smooth proportional servo (max +/- 0.5 frame per packet)
-    int32_t servo16_16 = std::clamp(errorFrames * 64, -32768, 32768);
+    // Apply a +/- 1 URB deadband so Synchronous UAC1 interfaces receive constant exact-size
+    // packets during steady state (no 47/49-frame packet jitter) while still correcting drift.
+    const int32_t deadband = static_cast<int32_t>(maxOutPacketFrames_);
+    int32_t adjError = 0;
+    if (errorFrames > deadband) {
+        adjError = errorFrames - deadband;
+    } else if (errorFrames < -deadband) {
+        adjError = errorFrames + deadband;
+    }
+    int32_t servo16_16 = std::clamp(adjError * 64, -32768, 32768);
     int64_t rateSigned = static_cast<int64_t>(baseRate16_16_) + static_cast<int64_t>(servo16_16);
     uint32_t effectiveRate = rateSigned > 0 ? static_cast<uint32_t>(rateSigned) : nominalRate16_16_;
 
@@ -950,6 +940,8 @@ void UacStream::ioThreadFunc() {
     uint32_t statOutFrames = 0;
     uint32_t statInErrs = 0;
     uint32_t statOutErrs = 0;
+    uint32_t statOutStarve = 0;
+    uint32_t statRingDrops = 0;
     uint32_t statOutUnders = 0;
     uint32_t statMaxNIn = 0;
     uint32_t statMaxNOut = 0;
@@ -964,7 +956,7 @@ void UacStream::ioThreadFunc() {
     const uint32_t outUrbsPerSec = std::max(1u, outPps_ / outPacketsPerUrb_);
     const uint32_t outFramesPerUrb = (status_.sampleRate + outUrbsPerSec - 1u) / outUrbsPerSec;
     const uint32_t maxAllowedRing = targetRingFrames_ +
-        std::max<uint32_t>(blockFrames * 2u, outFramesPerUrb * 2u);
+        std::max<uint32_t>(blockFrames * 4u, outUrbDepth_ * outFramesPerUrb);
 
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !disconnected_.load(std::memory_order_acquire)) {
@@ -1078,12 +1070,21 @@ void UacStream::ioThreadFunc() {
         // Phase 5: Refill & resubmit Playback URBs.
         if (nIn > statMaxNIn) statMaxNIn = static_cast<uint32_t>(nIn);
         if (nOut > statMaxNOut) statMaxNOut = static_cast<uint32_t>(nOut);
+        // If every single OUT URB completed before we woke, xHCI ran dry (hardware pop!).
+        if (nOut >= outUrbDepth_ && warmupUrbs_ == 0) {
+            ++statOutStarve;
+            xrunCount_.fetch_add(1, std::memory_order_relaxed);
+        }
         int32_t xrunsBeforeOut = xrunCount_.load(std::memory_order_relaxed);
+        uint32_t outErrsThisWake = 0;
         for (size_t i = 0; i < nOut; ++i) {
             struct usbdevfs_urb* u = reapedOut[i]->urb();
             for (uint32_t p = 0; p < reapedOut[i]->numPackets; ++p) {
                 if (u->iso_frame_desc[p].status != 0) {
                     ++statOutErrs;
+                    if (warmupUrbs_ == 0) {
+                        ++outErrsThisWake;
+                    }
                 }
             }
             refillPlaybackUrb(*reapedOut[i]);
@@ -1096,8 +1097,12 @@ void UacStream::ioThreadFunc() {
         if (xrunsAfterOut > xrunsBeforeOut) {
             statOutUnders += static_cast<uint32_t>(xrunsAfterOut - xrunsBeforeOut);
         }
+        if (outErrsThisWake > 0) {
+            xrunCount_.fetch_add(static_cast<int32_t>(outErrsThisWake), std::memory_order_relaxed);
+        }
 
         // Post-refill overflow safety cap: only trim AFTER all reaped OUT URBs have drained.
+        // Count any trim as an xrun since dropping frames causes an audible splice.
         uint32_t postRingFrames = static_cast<uint32_t>(playbackRing_.available() / 2);
         if (postRingFrames > maxAllowedRing) {
             uint32_t toDrop = postRingFrames - targetRingFrames_;
@@ -1106,6 +1111,10 @@ void UacStream::ioThreadFunc() {
                 size_t dropped = playbackRing_.read(encodeScratch_.data(), static_cast<size_t>(chunk) * 2);
                 if (dropped == 0) break;
                 toDrop -= static_cast<uint32_t>(dropped / 2);
+            }
+            if (warmupUrbs_ == 0) {
+                ++statRingDrops;
+                xrunCount_.fetch_add(1, std::memory_order_relaxed);
             }
         }
 
@@ -1132,10 +1141,10 @@ void UacStream::ioThreadFunc() {
 
         // Rate-limited 1-second diagnostics
         if (wakeNs - statsStartNs >= 1'000'000'000LL) {
-            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outErr=%u outUnder=%u maxWakeUs=%lld maxWorkUs=%lld batch=[%u,%u] totalXruns=%d",
+            LOGI("UAC stats: inFps=%u outFps=%u ring=[%u..%u]/%u inErr=%u(st=%d) outErr=%u starve=%u drop=%u under=%u maxWakeUs=%lld maxWorkUs=%lld batch=[%u,%u] totalXruns=%d",
                  statInFrames, statOutFrames,
                  statRingMin == UINT32_MAX ? 0u : statRingMin, statRingMax, targetRingFrames_,
-                 statInErrs, statLastInStatus, statOutErrs, statOutUnders,
+                 statInErrs, statLastInStatus, statOutErrs, statOutStarve, statRingDrops, statOutUnders,
                  static_cast<long long>(maxWakeUs), static_cast<long long>(maxWorkUs),
                  statMaxNIn, statMaxNOut, xrunCount_.load(std::memory_order_relaxed));
             statsStartNs = wakeNs;
@@ -1143,6 +1152,8 @@ void UacStream::ioThreadFunc() {
             statOutFrames = 0;
             statInErrs = 0;
             statOutErrs = 0;
+            statOutStarve = 0;
+            statRingDrops = 0;
             statOutUnders = 0;
             statMaxNIn = 0;
             statMaxNOut = 0;
