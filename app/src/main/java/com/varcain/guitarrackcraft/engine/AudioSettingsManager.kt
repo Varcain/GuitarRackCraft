@@ -34,6 +34,9 @@ object AudioSettingsManager {
     private const val KEY_INPUT_DEVICE_ID = "inputDeviceId"
     private const val KEY_OUTPUT_DEVICE_ID = "outputDeviceId"
     private const val KEY_BUFFER_SIZE = "bufferSize"
+    private const val KEY_USE_DIRECT_USB = "useDirectUsb"
+    private const val KEY_USB_DEVICE_KEY = "usbDeviceKey"
+    private const val KEY_USB_INPUT_CHANNEL = "usbInputChannel"
 
     val BUFFER_SIZE_OPTIONS = listOf(
         0 to "Auto",
@@ -68,6 +71,45 @@ object AudioSettingsManager {
 
     fun setBufferSize(context: Context, size: Int) {
         prefs(context).edit().putInt(KEY_BUFFER_SIZE, size).apply()
+    }
+
+    fun isDirectUsbEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_USE_DIRECT_USB, false)
+
+    fun setDirectUsbEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_USE_DIRECT_USB, enabled).apply()
+    }
+
+    fun getUsbDeviceKey(context: Context): String =
+        prefs(context).getString(KEY_USB_DEVICE_KEY, "").orEmpty()
+
+    fun setUsbDeviceKey(context: Context, key: String) {
+        prefs(context).edit().putString(KEY_USB_DEVICE_KEY, key).apply()
+    }
+
+    fun getUsbInputChannel(context: Context): Int =
+        prefs(context).getInt(KEY_USB_INPUT_CHANNEL, 0).coerceAtLeast(0)
+
+    fun setUsbInputChannel(context: Context, channel: Int) {
+        prefs(context).edit().putInt(KEY_USB_INPUT_CHANNEL, channel.coerceAtLeast(0)).apply()
+    }
+
+    /**
+     * Validate a saved Oboe device ID against currently attached Android audio devices,
+     * returning 0 (Default) if the device is no longer present (e.g. a released USB card).
+     */
+    fun sanitizeInputDeviceId(context: Context, savedId: Int): Int {
+        if (savedId == 0) return 0
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val present = am.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.id == savedId }
+        return if (present) savedId else 0
+    }
+
+    fun sanitizeOutputDeviceId(context: Context, savedId: Int): Int {
+        if (savedId == 0) return 0
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val present = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.id == savedId }
+        return if (present) savedId else 0
     }
 
     fun getInputDevices(context: Context): List<AudioDeviceOption> {
