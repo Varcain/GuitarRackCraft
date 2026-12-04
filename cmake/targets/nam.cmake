@@ -76,9 +76,15 @@ ExternalProject_Add(nam_build
     SOURCE_DIR      "${_nam_src}"
     BINARY_DIR      "${_nam_build}"
     INSTALL_DIR     "${_nam_assets}"
-    # Android platform compat (also applied by build.sh; skipped when present).
+    # Android platform compat and the CMake 4.5 source_group() fixes in the
+    # plugin and its nested NeuralAudio submodule (also applied by build.sh;
+    # skipped when present).
     PATCH_COMMAND   bash "${PROJECT_ROOT}/scripts/apply-patches.sh"
                         "${THIRD_PARTY}/patches/neural-amp-modeler-lv2/0001-android-platform-compat.patch" <SOURCE_DIR>
+            COMMAND bash "${PROJECT_ROOT}/scripts/apply-patches.sh"
+                        "${THIRD_PARTY}/patches/neural-amp-modeler-lv2/0002-cmake-4.5-source-group.patch" <SOURCE_DIR>
+            COMMAND bash "${PROJECT_ROOT}/scripts/apply-patches.sh"
+                        "${THIRD_PARTY}/patches/neural-amp-modeler-lv2/deps/NeuralAudio/0001-cmake-4.5-source-group.patch" <SOURCE_DIR>/deps/NeuralAudio
     CMAKE_ARGS
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}

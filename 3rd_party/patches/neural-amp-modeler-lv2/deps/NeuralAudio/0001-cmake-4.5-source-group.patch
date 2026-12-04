@@ -1,0 +1,24 @@
+diff --git a/NeuralAudio/CMakeLists.txt b/NeuralAudio/CMakeLists.txt
+index 0046129..9ccf500 100644
+--- a/NeuralAudio/CMakeLists.txt
++++ b/NeuralAudio/CMakeLists.txt
+@@ -148,6 +148,6 @@ add_subdirectory(../deps/RTNeural RTNeural)
+ add_subdirectory(../deps/math_approx math_approx)
+ target_link_libraries(NeuralAudio LINK_PUBLIC RTNeural math_approx)
+ 
+-source_group(NeuralAudio ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})
+-source_group(NAM ${CMAKE_CURRENT_SOURCE_DIR} FILES ${NAM_SOURCES})
+-source_group(RTNeural-NAM ${CMAKE_CURRENT_SOURCE_DIR} FILES ${RTNEURAL_WN_SOURCES})
++source_group(NeuralAudio FILES ${SOURCES})
++source_group(NAM FILES ${NAM_SOURCES})
++source_group(RTNeural-NAM FILES ${RTNEURAL_WN_SOURCES})
+diff --git a/NeuralAudioCAPI/CMakeLists.txt b/NeuralAudioCAPI/CMakeLists.txt
+index c21731d..2152b1f 100644
+--- a/NeuralAudioCAPI/CMakeLists.txt
++++ b/NeuralAudioCAPI/CMakeLists.txt
+@@ -8,4 +8,4 @@ include_directories(NeuralAudioCAPI ../NeuralAudio)
+ 
+ target_link_libraries(NeuralAudioCAPI PRIVATE NeuralAudio)
+ 
+-source_group(NeuralAudioCAPI ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})
++source_group(NeuralAudioCAPI FILES ${SOURCES})
