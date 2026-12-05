@@ -363,14 +363,12 @@ fun Tone3000Screen(
                             modifier = Modifier.widthIn(max = 320.dp)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        // Signs in, then opens the catalog; closing the catalog
-                        // still leaves the user signed in.
                         Button(
-                            onClick = startSelect,
+                            onClick = { Tone3000Auth.startLogin(context) },
                             modifier = Modifier.fillMaxWidth(0.7f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Continue")
+                            Text("Sign in")
                         }
                     }
                 }
