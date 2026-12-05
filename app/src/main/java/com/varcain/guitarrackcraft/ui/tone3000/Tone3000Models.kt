@@ -137,6 +137,37 @@ data class Model(
     fun formatValue(tone: Tone? = null): String? = format ?: platform ?: tone?.formatValue()
 }
 
+/** Per-model progress shown along the bottom edge of a model card during download/save/load. */
+data class ModelDownloadProgress(
+    val stepLabel: String,
+    /** Overall 0f..1f progress across steps, or null when indeterminate. */
+    val progress: Float?,
+    val isComplete: Boolean = false,
+    val isError: Boolean = false
+) {
+    val isInProgress: Boolean get() = !isComplete && !isError
+
+    companion object {
+        fun connecting() = ModelDownloadProgress("Connecting...", null)
+
+        fun downloading(bytesRead: Long, totalBytes: Long, weight: Float): ModelDownloadProgress =
+            if (totalBytes > 0L) {
+                val frac = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                val pct = (frac * 100f).toInt()
+                ModelDownloadProgress("Downloading... $pct%", frac * weight)
+            } else {
+                val kb = bytesRead / 1024L
+                val label = if (kb > 0L) "Downloading... $kb KB" else "Downloading..."
+                ModelDownloadProgress(label, null)
+            }
+
+        fun saving(progress: Float) = ModelDownloadProgress("Saving...", progress)
+        fun loading(progress: Float) = ModelDownloadProgress("Loading into rack...", progress)
+        fun completed(label: String) = ModelDownloadProgress(label, 1f, isComplete = true)
+        fun failed(message: String) = ModelDownloadProgress(message, 1f, isError = true)
+    }
+}
+
 /** The tone lists of the TONE3000 screen; [path] is the /tones/{path} list, null for search. */
 enum class ToneTab(val label: String, val path: String?) {
     SEARCH("Search", null),

@@ -395,7 +395,11 @@ class Tone3000Api(private val tokenManager: TokenManager) {
             .filter { it.isNotBlank() }
             .joinToString("_") { if (it == "full-rig") "amp-cab" else it }
 
-    fun downloadFile(url: String, destFile: java.io.File): Boolean {
+    fun downloadFile(
+        url: String,
+        destFile: java.io.File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Boolean {
         val httpUrl = url.toHttpUrlOrNull()
         if (httpUrl == null || !httpUrl.isHttps) {
             Log.e(tag, "downloadFile: refusing non-https URL: $url")
@@ -404,21 +408,38 @@ class Tone3000Api(private val tokenManager: TokenManager) {
         if (!isTone3000(httpUrl)) {
             Log.w(tag, "downloadFile: ${httpUrl.host} is not TONE3000, fetching without the access token")
         }
-        val request = Request.Builder().url(httpUrl).build()
+        // Request identity encoding so servers preserve Content-Length for real download progress
+        // even on compressible text formats like .nam JSON files.
+        val request = Request.Builder()
+            .url(httpUrl)
+            .header("Accept-Encoding", "identity")
+            .build()
         return try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.e(tag, "downloadFile failed: ${response.code}")
                     return false
                 }
-                response.body?.byteStream()?.use { input ->
+                val body = response.body ?: return false
+                val contentLength = body.contentLength()
+                onProgress(0L, contentLength)
+                body.byteStream().use { input ->
                     destFile.outputStream().use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(8 * 1024)
+                        var totalRead = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            totalRead += read
+                            onProgress(totalRead, contentLength)
+                        }
                     }
                 }
                 true
             }
         } catch (e: Exception) {
+            destFile.delete()
             Log.e(tag, "downloadFile exception", e)
             false
         }

@@ -26,6 +26,7 @@ import com.varcain.guitarrackcraft.engine.NativeEngine
 import com.varcain.guitarrackcraft.engine.RackManager
 import com.varcain.guitarrackcraft.engine.X11Bridge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +65,10 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
     /** Files of the tone on the device. */
     private val _localFiles = MutableStateFlow(LocalToneFiles())
     val localFiles: StateFlow<LocalToneFiles> = _localFiles
+
+    /** Per-model download/save/load progress keyed by model.id. */
+    private val _modelDownloadProgress = MutableStateFlow<Map<String, ModelDownloadProgress>>(emptyMap())
+    val modelDownloadProgress: StateFlow<Map<String, ModelDownloadProgress>> = _modelDownloadProgress
 
     fun setSourcePlugin(index: Int, slot: String?) {
         _sourcePluginIndex = index
@@ -138,8 +143,10 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun deleteModel(tone: Tone, model: Model) =
+    fun deleteModel(tone: Tone, model: Model) {
+        _modelDownloadProgress.update { it - model.id }
         deleteLocalFile(tone, ToneFileUtils.classifyModel(tone, model).fileName)
+    }
 
     /** Delete one of [tone]'s files from the device. */
     fun deleteLocalFile(tone: Tone, fileName: String) {
@@ -156,49 +163,82 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
         _localFiles.value = withContext(Dispatchers.IO) { ToneFileUtils.scanTone(filesDir, tone, _models.value) }
     }
 
-    fun downloadModel(tone: Tone, model: Model) {
+    private fun setModelProgress(modelId: String, state: ModelDownloadProgress) {
+        _modelDownloadProgress.update { it + (modelId to state) }
+    }
+
+    private fun scheduleClearModelProgress(modelId: String, expected: ModelDownloadProgress, delayMs: Long) {
         viewModelScope.launch {
-            _isLoading.value = true
+            delay(delayMs)
+            _modelDownloadProgress.update { map ->
+                if (map[modelId] == expected) map - modelId else map
+            }
+        }
+    }
+
+    fun downloadModel(tone: Tone, model: Model) {
+        if (_modelDownloadProgress.value[model.id]?.isInProgress == true) return
+        viewModelScope.launch {
             try {
                 val fileInfo = ToneFileUtils.classifyModel(tone, model)
                 val filesDir = getApplication<Application>().filesDir
                 val destFile = fileInfo.resolveFile(filesDir)
                 destFile.parentFile?.mkdirs()
 
-                _downloadStatus.emit("Downloading model ${model.name}...")
+                val willLoad = _sourcePluginIndex >= 0 && RackManager.getRackPluginInfo(_sourcePluginIndex) != null
+                val downloadWeight = if (willLoad) 0.75f else 0.85f
+
+                setModelProgress(model.id, ModelDownloadProgress.connecting())
+
+                var lastEmitNs = 0L
                 val success = withContext(Dispatchers.IO) {
-                    api.downloadFile(model.model_url, destFile)
+                    api.downloadFile(model.model_url, destFile) { bytesRead, totalBytes ->
+                        val now = System.nanoTime()
+                        val isEdge = bytesRead == 0L || (totalBytes > 0L && bytesRead >= totalBytes)
+                        if (isEdge || now - lastEmitNs >= 33_000_000L) {
+                            lastEmitNs = now
+                            setModelProgress(
+                                model.id,
+                                ModelDownloadProgress.downloading(bytesRead, totalBytes, downloadWeight)
+                            )
+                        }
+                    }
                 }
 
                 if (success) {
-                    _downloadStatus.emit("Model downloaded: ${destFile.name}")
+                    setModelProgress(model.id, ModelDownloadProgress.saving(if (willLoad) 0.85f else 0.95f))
 
                     // If it's AIDA-X, also copy to neural_models so NAM can see it
                     if (fileInfo.isAidaX) {
-                        val neuralDir = File(filesDir, "neural_models")
-                        neuralDir.mkdirs()
-                        val targetToneDir = File(neuralDir, fileInfo.toneDirName)
-                        targetToneDir.mkdirs()
-                        destFile.copyTo(File(targetToneDir, destFile.name), overwrite = true)
+                        withContext(Dispatchers.IO) {
+                            val neuralDir = File(filesDir, "neural_models")
+                            neuralDir.mkdirs()
+                            val targetToneDir = File(neuralDir, fileInfo.toneDirName)
+                            targetToneDir.mkdirs()
+                            destFile.copyTo(File(targetToneDir, destFile.name), overwrite = true)
+                        }
                     }
                     rescanLocalFiles()
 
                     // Load into plugin based on source context
-                    if (_sourcePluginIndex >= 0) {
-                        val pluginInfo = RackManager.getRackPluginInfo(_sourcePluginIndex)
-                        if (pluginInfo != null) {
-                            loadFileIntoPlugin(_sourcePluginIndex, fileInfo, destFile, _sourceSlot)
-                            _downloadStatus.emit("Model loaded into rack")
-                        }
+                    val done = if (_sourcePluginIndex >= 0 && RackManager.getRackPluginInfo(_sourcePluginIndex) != null) {
+                        setModelProgress(model.id, ModelDownloadProgress.loading(0.95f))
+                        loadFileIntoPlugin(_sourcePluginIndex, fileInfo, destFile, _sourceSlot)
+                        ModelDownloadProgress.completed("Loaded into rack")
+                    } else {
+                        ModelDownloadProgress.completed("Downloaded")
                     }
-                    // When _sourcePluginIndex == -1: download only, no auto-load
+                    setModelProgress(model.id, done)
+                    scheduleClearModelProgress(model.id, done, 2200L)
                 } else {
-                    _downloadStatus.emit("Download failed")
+                    val failed = ModelDownloadProgress.failed("Download failed")
+                    setModelProgress(model.id, failed)
+                    scheduleClearModelProgress(model.id, failed, 4000L)
                 }
             } catch (e: Exception) {
-                _downloadStatus.emit("Download failed: ${e.tone3000Message()}")
-            } finally {
-                _isLoading.value = false
+                val failed = ModelDownloadProgress.failed("Download failed: ${e.tone3000Message()}")
+                setModelProgress(model.id, failed)
+                scheduleClearModelProgress(model.id, failed, 4000L)
             }
         }
     }
@@ -217,29 +257,36 @@ class ToneDetailViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun loadModelToPlugin(tone: Tone, model: Model) {
+        if (_modelDownloadProgress.value[model.id]?.isInProgress == true) return
         viewModelScope.launch {
             val fileInfo = ToneFileUtils.classifyModel(tone, model)
             val filesDir = getApplication<Application>().filesDir
             val destFile = fileInfo.resolveFile(filesDir)
 
             if (!destFile.exists()) {
-                _downloadStatus.tryEmit("Model file not found on disk")
+                val failed = ModelDownloadProgress.failed("Model file not found on disk")
+                setModelProgress(model.id, failed)
+                scheduleClearModelProgress(model.id, failed, 3000L)
                 return@launch
             }
 
             if (_sourcePluginIndex < 0) {
-                _downloadStatus.tryEmit("Already downloaded")
                 return@launch
             }
 
             val pluginInfo = RackManager.getRackPluginInfo(_sourcePluginIndex)
             if (pluginInfo == null) {
-                _downloadStatus.tryEmit("Source plugin was removed")
+                val failed = ModelDownloadProgress.failed("Source plugin was removed")
+                setModelProgress(model.id, failed)
+                scheduleClearModelProgress(model.id, failed, 3000L)
                 return@launch
             }
 
+            setModelProgress(model.id, ModelDownloadProgress.loading(0.6f))
             loadFileIntoPlugin(_sourcePluginIndex, fileInfo, destFile, _sourceSlot)
-            _downloadStatus.tryEmit("Model loaded into rack")
+            val done = ModelDownloadProgress.completed("Loaded into rack")
+            setModelProgress(model.id, done)
+            scheduleClearModelProgress(model.id, done, 2200L)
         }
     }
 }

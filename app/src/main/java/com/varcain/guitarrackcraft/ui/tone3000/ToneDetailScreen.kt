@@ -69,6 +69,7 @@ fun ToneDetailScreen(
     val error by viewModel.error.collectAsState()
     val modelsError by viewModel.modelsError.collectAsState()
     val localFiles by viewModel.localFiles.collectAsState()
+    val modelDownloadProgress by viewModel.modelDownloadProgress.collectAsState()
     val hasSourcePlugin = sourcePluginIndex >= 0
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -426,6 +427,7 @@ fun ToneDetailScreen(
                                 tone = currentTone,
                                 isDownloaded = isDownloaded,
                                 hasSourcePlugin = hasSourcePlugin,
+                                downloadProgress = modelDownloadProgress[model.id],
                                 onDelete = { viewModel.deleteModel(currentTone, model) },
                                 onDownload = {
                                     if (isDownloaded && hasSourcePlugin) {
@@ -479,9 +481,11 @@ fun ModelItem(
     tone: Tone,
     isDownloaded: Boolean = false,
     hasSourcePlugin: Boolean = false,
+    downloadProgress: ModelDownloadProgress? = null,
     onDelete: () -> Unit,
     onDownload: () -> Unit
 ) {
+    val isInProgress = downloadProgress?.isInProgress == true
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -491,94 +495,114 @@ fun ModelItem(
         ),
         shape = RoundedCornerShape(12.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .padding(12.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = model.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    model.size?.let {
-                        ToneBadge(
-                            text = ModelSize.fromString(it),
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .padding(12.dp)
+                    .fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = model.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        model.size?.let {
+                            ToneBadge(
+                                text = ModelSize.fromString(it),
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        model.formatValue(tone)?.let {
+                            ToneBadge(
+                                text = Platform.fromString(it),
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        model.architecture_version?.let {
+                            ToneBadge(
+                                text = Architecture.fromString(it),
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
-                    model.formatValue(tone)?.let {
-                        ToneBadge(
-                            text = Platform.fromString(it),
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
+                }
+                if (isDownloaded && !isInProgress) DeleteFromDeviceButton(onDelete)
+                when {
+                    isInProgress -> {
+                        FilledIconButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.size(40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            )
+                        ) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "Downloading",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
-                    model.architecture_version?.let {
-                        ToneBadge(
-                            text = Architecture.fromString(it),
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                    isDownloaded && hasSourcePlugin -> {
+                        FilledIconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.size(40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color(0xFF4CAF50)
+                            )
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Load",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    isDownloaded -> {
+                        FilledIconButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.size(40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Downloaded",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        FilledIconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.size(40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "Download",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
-            if (isDownloaded) DeleteFromDeviceButton(onDelete)
-            when {
-                isDownloaded && hasSourcePlugin -> {
-                    FilledIconButton(
-                        onClick = onDownload,
-                        modifier = Modifier.size(40.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFF4CAF50)
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Load",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                isDownloaded -> {
-                    FilledIconButton(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier.size(40.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Check,
-                            contentDescription = "Downloaded",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                else -> {
-                    FilledIconButton(
-                        onClick = onDownload,
-                        modifier = Modifier.size(40.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Download,
-                            contentDescription = "Download",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
+            downloadProgress?.let { ModelDownloadProgressBar(it) }
         }
     }
 }
