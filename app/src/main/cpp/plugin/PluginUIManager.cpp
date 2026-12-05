@@ -121,14 +121,26 @@ bool PluginUIManager::createPluginUI(int pluginIndex, int displayNumber,
     }
 
     LOGI("createPluginUI: taking uiMutex_ to store UI at index %d", pluginIndex);
-    std::lock_guard uiLock(uiMutex_);
-    if (static_cast<int>(uiEntries_.size()) <= pluginIndex) {
-        uiEntries_.resize(pluginIndex + 1);
+    std::unique_ptr<LV2PluginUI> displacedUi;
+    int displacedDisplay = -1;
+    {
+        std::lock_guard uiLock(uiMutex_);
+        if (static_cast<int>(uiEntries_.size()) <= pluginIndex) {
+            uiEntries_.resize(pluginIndex + 1);
+        }
+        if (uiEntries_[pluginIndex].ui) {
+            displacedUi = std::move(uiEntries_[pluginIndex].ui);
+            displacedDisplay = uiEntries_[pluginIndex].displayNumber;
+        }
+        uiEntries_[pluginIndex].ui = std::move(ui);
+        uiEntries_[pluginIndex].displayNumber = displayNumber;
+        uiEntries_[pluginIndex].pluginIndex = indexPtr;
+        uiEntries_[pluginIndex].detached = detachedPtr;
     }
-    uiEntries_[pluginIndex].ui = std::move(ui);
-    uiEntries_[pluginIndex].displayNumber = displayNumber;
-    uiEntries_[pluginIndex].pluginIndex = indexPtr;
-    uiEntries_[pluginIndex].detached = detachedPtr;
+    if (displacedUi) {
+        LOGI("createPluginUI: shutting down displaced UI at index %d (display=%d)", pluginIndex, displacedDisplay);
+        shutdownAndCleanupUI(std::move(displacedUi), displacedDisplay, pluginIndex);
+    }
     LOGI("createPluginUI: done (UI stored at index %d)", pluginIndex);
 
     LOGI("createPluginUI: requesting initial frame for display=%d", displayNumber);
@@ -161,21 +173,9 @@ bool PluginUIManager::createPluginUI(int pluginIndex, int displayNumber,
     return true;
 }
 
-void PluginUIManager::destroyPluginUI(int pluginIndex) {
-    LOGI("destroyPluginUI ENTER pluginIndex=%d", pluginIndex);
-
-    std::unique_ptr<LV2PluginUI> uiToDestroy;
-    int displayNumber = -1;
-
-    {
-        std::lock_guard uiLock(uiMutex_);
-        if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
-            uiToDestroy = std::move(uiEntries_[pluginIndex].ui);
-            displayNumber = uiEntries_[pluginIndex].displayNumber;
-            uiEntries_[pluginIndex].displayNumber = -1;
-        }
-    }
-
+void PluginUIManager::shutdownAndCleanupUI(std::unique_ptr<LV2PluginUI> uiToDestroy,
+                                           int displayNumber,
+                                           int pluginIndex) {
     if (displayNumber >= 0) {
         withDisplaySetIdleCallback(displayNumber, nullptr);
         LOGI("destroyPluginUI: cleared idle callback on display=%d", displayNumber);
@@ -212,10 +212,62 @@ void PluginUIManager::destroyPluginUI(int pluginIndex) {
                 }
             });
         }
-        LOGI("destroyPluginUI EXIT pluginIndex=%d (graceful shutdown completed)", pluginIndex);
+        LOGI("destroyPluginUI EXIT pluginIndex=%d display=%d (graceful shutdown completed)", pluginIndex, displayNumber);
     } else {
-        LOGI("destroyPluginUI EXIT pluginIndex=%d (no-op, out of range or no UI)", pluginIndex);
+        LOGI("destroyPluginUI EXIT pluginIndex=%d display=%d (no-op, out of range or no UI)", pluginIndex, displayNumber);
     }
+}
+
+void PluginUIManager::destroyPluginUI(int pluginIndex) {
+    LOGI("destroyPluginUI ENTER pluginIndex=%d", pluginIndex);
+
+    std::unique_ptr<LV2PluginUI> uiToDestroy;
+    int displayNumber = -1;
+
+    {
+        std::lock_guard uiLock(uiMutex_);
+        if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
+            uiToDestroy = std::move(uiEntries_[pluginIndex].ui);
+            displayNumber = uiEntries_[pluginIndex].displayNumber;
+            uiEntries_[pluginIndex].displayNumber = -1;
+            uiEntries_[pluginIndex].pluginIndex.reset();
+            uiEntries_[pluginIndex].detached.reset();
+        }
+    }
+
+    shutdownAndCleanupUI(std::move(uiToDestroy), displayNumber, pluginIndex);
+}
+
+void PluginUIManager::destroyPluginUIForDisplay(int displayNumber) {
+    LOGI("destroyPluginUIForDisplay ENTER display=%d", displayNumber);
+    if (displayNumber < 0) {
+        LOGI("destroyPluginUIForDisplay EXIT display=%d (invalid display)", displayNumber);
+        return;
+    }
+
+    std::unique_ptr<LV2PluginUI> uiToDestroy;
+    int matchedIndex = -1;
+
+    {
+        std::lock_guard uiLock(uiMutex_);
+        for (int i = 0; i < static_cast<int>(uiEntries_.size()); ++i) {
+            if (uiEntries_[i].displayNumber == displayNumber) {
+                matchedIndex = i;
+                uiToDestroy = std::move(uiEntries_[i].ui);
+                uiEntries_[i].displayNumber = -1;
+                uiEntries_[i].pluginIndex.reset();
+                uiEntries_[i].detached.reset();
+                break;
+            }
+        }
+    }
+
+    if (!uiToDestroy) {
+        LOGI("destroyPluginUIForDisplay EXIT display=%d (no-op, display not active)", displayNumber);
+        return;
+    }
+
+    shutdownAndCleanupUI(std::move(uiToDestroy), displayNumber, matchedIndex);
 }
 
 bool PluginUIManager::idleAllUIs() {

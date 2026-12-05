@@ -946,9 +946,9 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeCreatePluginUI(JNIEnv
     
     if (detachPending && result) {
         /* Surface was destroyed while we were creating the UI.
-         * Destroy the plugin UI now that creation is complete. */
-        LOGI("nativeCreatePluginUI: deferred detach detected, destroying plugin UI");
-        g_ctx->pluginUIManager->destroyPluginUI(pluginIndex);
+         * Destroy only this display's plugin UI now that creation is complete. */
+        LOGI("nativeCreatePluginUI: deferred detach detected, destroying plugin UI for display=%d", displayNumber);
+        g_ctx->pluginUIManager->destroyPluginUIForDisplay(displayNumber);
         setDisplayPhase(displayNumber, DisplayState::Phase::None);
     }
     
@@ -966,6 +966,15 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeDestroyPluginUI(JNIEn
         g_ctx->pluginUIManager->destroyPluginUI(pluginIndex);
     }
     LOGI("nativeDestroyPluginUI RETURNED tid=%ld", getTid());
+}
+
+JNIEXPORT void JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeDestroyPluginUIForDisplay(JNIEnv* env, jobject thiz, jint displayNumber) {
+    LOGI("nativeDestroyPluginUIForDisplay CALLED tid=%ld display=%d", getTid(), displayNumber);
+    if (g_ctx->audioEngine) {
+        g_ctx->pluginUIManager->destroyPluginUIForDisplay(displayNumber);
+    }
+    LOGI("nativeDestroyPluginUIForDisplay RETURNED tid=%ld", getTid());
 }
 
 JNIEXPORT jboolean JNICALL

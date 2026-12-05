@@ -199,9 +199,9 @@ fun PluginX11UiView(
 
             if (shouldDestroyOnDispose && !isSurfaceDestroyed) {
                 // Full cleanup when removing plugin - run off main thread to avoid ANR
-                Log.i(TAG, "[LIFECYCLE] Destroying plugin UI (shouldDestroyOnDispose=true)")
-                val pIdx = currentPluginIndex
-                X11DisplayManager.teardownExecutor.execute { X11Bridge.destroyPluginUI(pIdx) }
+                Log.i(TAG, "[LIFECYCLE] Destroying plugin UI for display=$displayNumber (shouldDestroyOnDispose=true)")
+                val dispNum = displayNumber
+                X11DisplayManager.teardownExecutor.execute { X11Bridge.destroyPluginUIForDisplay(dispNum) }
             } else if (!shouldDestroyOnDispose) {
                 Log.i(TAG, "[LIFECYCLE] Keeping X11 display alive (shouldDestroyOnDispose=false)")
             } else {
@@ -273,9 +273,9 @@ fun PluginX11UiView(
                             Handler(Looper.getMainLooper()).postDelayed({
                                 Log.i(TAG, "[LIFECYCLE] DEFERRED 2000ms task RUNNING display=$displayToClean thread=${Thread.currentThread().name} -> destroyPluginUI then detachAndDestroy")
                                 try {
-                                    // First destroy the plugin UI (since we skipped it in onDispose)
+                                    // First destroy only this display's plugin UI (since we skipped it in onDispose)
                                     // This must happen before detaching the display to ensure proper cleanup order
-                                    X11Bridge.destroyPluginUI(currentPluginIndex)
+                                    X11Bridge.destroyPluginUIForDisplay(displayToClean)
                                     // Then detach and destroy the display
                                     X11Bridge.detachAndDestroyX11DisplayIfExists(displayToClean)
                                     // Release display number AFTER the display is fully destroyed

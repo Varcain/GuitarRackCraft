@@ -56,6 +56,7 @@ object X11Bridge {
         native.createPluginUI(pluginIndex, displayNumber, parentWindowId)
 
     fun destroyPluginUI(pluginIndex: Int) = native.destroyPluginUI(pluginIndex)
+    fun destroyPluginUIForDisplay(displayNumber: Int) = native.destroyPluginUIForDisplay(displayNumber)
     fun idlePluginUIs(): Boolean = native.idlePluginUIs()
 
     fun pollFileRequest(): Array<String>? = native.nativePollFileRequest()

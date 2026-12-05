@@ -346,6 +346,7 @@ class NativeEngine private constructor() {
 
     /** Tear down the X11 UI for the given rack index. */
     external fun nativeDestroyPluginUI(pluginIndex: Int)
+    external fun nativeDestroyPluginUIForDisplay(displayNumber: Int)
 
     /** Pump idle on every active X11 UI (event processing).  Returns true if any UI reported work (dirty). */
     external fun nativeIdlePluginUIs(): Boolean
@@ -402,9 +403,21 @@ class NativeEngine private constructor() {
      * X11 SONAME libs (libX11.so.6 etc.) are loaded from nativeLibDir at runtime.
      * This directory is used as a writable scratch dir for plugin UI .so copies.
      */
+    @Volatile
+    private var x11ScratchCleaned = false
+
     fun ensureX11LibsDir(context: Context): File {
         val dir = File(context.filesDir, "x11_libs/arm64-v8a")
         dir.mkdirs()
+        if (!x11ScratchCleaned) {
+            synchronized(this) {
+                if (!x11ScratchCleaned) {
+                    dir.listFiles { f -> f.isFile && f.name.startsWith("plugin_ui_") }
+                        ?.forEach { it.delete() }
+                    x11ScratchCleaned = true
+                }
+            }
+        }
         nativeSetX11LibsDir(dir.absolutePath)
         return dir
     }
@@ -413,6 +426,7 @@ class NativeEngine private constructor() {
         nativeCreatePluginUI(pluginIndex, displayNumber, parentWindowId)
 
     fun destroyPluginUI(pluginIndex: Int) = nativeDestroyPluginUI(pluginIndex)
+    fun destroyPluginUIForDisplay(displayNumber: Int) = nativeDestroyPluginUIForDisplay(displayNumber)
 
     fun idlePluginUIs(): Boolean = nativeIdlePluginUIs()
 

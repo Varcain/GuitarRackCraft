@@ -1570,10 +1570,9 @@ fun PluginCard(
                         if (x11DisplayNumber >= 0) {
                             Log.i("GuitarRackCraft.UI", "Plugin[$pluginIndex]: Releasing X11 display $x11DisplayNumber (removed from rack)")
                             val dispNum = x11DisplayNumber
-                            val pIdx = pluginIndex
                             x11DisplayNumber = -1
                             X11DisplayManager.teardownExecutor.execute {
-                                X11Bridge.destroyPluginUI(pIdx)
+                                X11Bridge.destroyPluginUIForDisplay(dispNum)
                                 X11Bridge.detachAndDestroyX11DisplayIfExists(dispNum)
                                 X11DisplayManager.releaseDisplay(dispNum)
                             }

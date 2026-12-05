@@ -401,19 +401,25 @@ bool LV2PluginUI::instantiate(
     void* handle = nullptr;
 
     /* 1) If we have x11LibsDir, copy plugin there and load so linker finds X11 libs in same dir.
-       Use display number in filename to avoid collisions when multiple instances of the same
-       plugin are loaded — otherwise cleanup of one instance can unlink the .so while another
-       instance still has it memory-mapped, causing SIGBUS. */
+       Use display number + unique monotonic sequence in filename to avoid collisions when
+       multiple instances of the same plugin are loaded or a display number is reused before
+       a prior dlclose finishes — otherwise overwriting a still-mapped .so causes SIGBUS or
+       makes Bionic return a stale soinfo for the reused inode. */
+    static std::atomic<uint64_t> sLibCopySeq{0};
+    const uint64_t copySeq = ++sLibCopySeq;
     if (!handle && !x11LibsDir.empty()) {
         std::string x11Dir = x11LibsDir;
         if (!x11Dir.empty() && x11Dir.back() != '/') x11Dir += '/';
-        std::string destPath = x11Dir + "plugin_ui_d" + std::to_string(displayNumber) + "_" + baseName;
+        std::string destPath = x11Dir + "plugin_ui_d" + std::to_string(displayNumber) +
+                               "_" + std::to_string(copySeq) + "_" + baseName;
         if (copyFile(uiBinaryPath, destPath)) {
             handle = dlopen_compat(destPath.c_str(), RTLD_NOW | RTLD_LOCAL);
             if (handle) {
                 libCopyPath_ = destPath;
                 pathToOpen = destPath;
                 LOGI("instantiate: loaded UI .so from x11 libs dir: %s", destPath.c_str());
+            } else {
+                (void)unlink(destPath.c_str());
             }
         }
     }
@@ -429,7 +435,7 @@ bool LV2PluginUI::instantiate(
     if (!handle && !nativeLibDir.empty()) {
         std::string destPath = nativeLibDir;
         if (destPath.back() != '/') destPath += '/';
-        destPath += "plugin_ui_d" + std::to_string(displayNumber) + "_";
+        destPath += "plugin_ui_d" + std::to_string(displayNumber) + "_" + std::to_string(copySeq) + "_";
         destPath += baseName;
         std::ifstream in(uiBinaryPath, std::ios::binary);
         if (in) {

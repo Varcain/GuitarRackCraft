@@ -44,6 +44,10 @@ public:
 
     void destroyPluginUI(int pluginIndex);
 
+    /** Destroy only the UI bound to a specific X11 display number (safe against
+     *  stale teardown tasks after preset reload or plugin reorder). */
+    void destroyPluginUIForDisplay(int displayNumber);
+
     bool idleAllUIs();
 
     /** Pause all UI idle callbacks (e.g. before reorder). */
@@ -87,6 +91,10 @@ public:
     void detachAndShiftForRemoval(int chainIndex);
 
 private:
+    void shutdownAndCleanupUI(std::unique_ptr<LV2PluginUI> uiToDestroy,
+                              int displayNumber,
+                              int pluginIndex);
+
     struct UIEntry {
         std::unique_ptr<LV2PluginUI> ui;
         int displayNumber = -1;
