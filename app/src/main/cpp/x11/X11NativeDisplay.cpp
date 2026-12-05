@@ -4538,28 +4538,35 @@ struct X11NativeDisplay::Impl {
                         int curX = lastPointerX.load(std::memory_order_relaxed);
                         int curY = lastPointerY.load(std::memory_order_relaxed);
 
-                        /* Honor source-rect clip when specified, except for
-                         * full-root warps (srcWin=root, srcX=Y=W=H=0) which
-                         * Wine's X11DRV_SetCursorPos emits unconditionally
-                         * even if the finger dragged outside the editor bounds. */
+                        /* Honor explicit source-rect clip (srcW > 0 || srcH > 0)
+                         * when srcWin is known. When srcW == 0 && srcH == 0
+                         * (whole-window warp — used by Wine's X11DRV_SetCursorPos
+                         * targeting either kRootWindowId or Wine's virtual desktop
+                         * window, which may not be registered on a freshly created
+                         * display after preset reload, and may receive negative
+                         * coordinates during off-edge drags), always allow the warp. */
                         bool srcOk = true;
-                        if (srcWin != 0 &&
-                            !(srcWin == kRootWindowId && srcX == 0 && srcY == 0 && srcW == 0 && srcH == 0)) {
+                        if (srcWin != 0 && (srcW != 0 || srcH != 0)) {
+                            bool haveSrc = (srcWin == kRootWindowId);
                             std::pair<int,int> srcAbs = {0, 0};
                             std::pair<int,int> srcSz  = {width, height};
-                            {
+                            if (!haveSrc) {
                                 std::lock_guard<std::mutex> mapLock(windowMapMutex);
-                                if (srcWin != kRootWindowId) {
+                                if (windowManager_.exists(srcWin)) {
+                                    haveSrc = true;
                                     srcAbs = getAbsolutePos(srcWin);
                                     srcSz  = windowManager_.getSize(srcWin);
                                 }
                             }
-                            int rx = srcAbs.first + srcX;
-                            int ry = srcAbs.second + srcY;
-                            int rw = (srcW == 0) ? (srcSz.first - srcX) : (int)srcW;
-                            int rh = (srcH == 0) ? (srcSz.second - srcY) : (int)srcH;
-                            if (curX < rx || curY < ry || curX >= rx + rw || curY >= ry + rh) {
-                                srcOk = false;
+                            if (haveSrc) {
+                                int rx = srcAbs.first + srcX;
+                                int ry = srcAbs.second + srcY;
+                                int rw = (srcW == 0) ? (srcSz.first - srcX) : (int)srcW;
+                                int rh = (srcH == 0) ? (srcSz.second - srcY) : (int)srcH;
+                                if (rw > 0 && rh > 0 &&
+                                    (curX < rx || curY < ry || curX >= rx + rw || curY >= ry + rh)) {
+                                    srcOk = false;
+                                }
                             }
                         }
                         if (!srcOk) break;
