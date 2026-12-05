@@ -61,6 +61,9 @@ object RackManager {
     fun getParameter(pluginIndex: Int, portIndex: Int): Float =
         native.getParameter(pluginIndex, portIndex)
 
+    fun getPluginFilePath(pluginIndex: Int, propertyUri: String): String? =
+        native.getPluginFilePath(pluginIndex, propertyUri)
+
     fun getRackSize(): Int = native.getRackSize()
 
     fun getRackPluginInfo(index: Int): PluginInfo? = native.getRackPluginInfo(index)

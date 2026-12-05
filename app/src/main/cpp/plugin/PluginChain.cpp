@@ -320,6 +320,14 @@ void PluginChain::setPluginFilePath(int pluginIndex, const std::string& property
     plugins_[pluginIndex]->setFilePath(propertyUri, path);
 }
 
+std::string PluginChain::getPluginFilePath(int pluginIndex, const std::string& propertyUri) {
+    std::shared_lock lock(chainMutex_);
+    if (pluginIndex < 0 || pluginIndex >= static_cast<int>(plugins_.size())) {
+        return {};
+    }
+    return plugins_[pluginIndex]->getFilePath(propertyUri);
+}
+
 void PluginChain::injectAtom(int pluginIndex, const void* data, uint32_t size) {
     std::shared_lock lock(chainMutex_);
     if (pluginIndex < 0 || pluginIndex >= static_cast<int>(plugins_.size())) {

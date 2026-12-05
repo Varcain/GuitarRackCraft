@@ -752,6 +752,26 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetPluginFilePath(JNI
     if (pathStr) env->ReleaseStringUTFChars(filePath, pathStr);
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetPluginFilePath(JNIEnv* env, jobject thiz, jint pluginIndex, jstring propertyUri) {
+    if (!g_ctx || !g_ctx->audioEngine || !propertyUri) {
+        return nullptr;
+    }
+
+    const char* propStr = env->GetStringUTFChars(propertyUri, nullptr);
+    if (!propStr) {
+        return nullptr;
+    }
+    std::string propUri(propStr);
+    env->ReleaseStringUTFChars(propertyUri, propStr);
+
+    std::string path = g_ctx->audioEngine->getChain().getPluginFilePath(pluginIndex, propUri);
+    if (path.empty()) {
+        return nullptr;
+    }
+    return env->NewStringUTF(path.c_str());
+}
+
 JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetParameter(JNIEnv* env, jobject thiz, jint pluginIndex, jint portIndex, jfloat value) {
     if (!g_ctx->audioEngine) {

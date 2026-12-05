@@ -93,6 +93,15 @@ class ModguiHostBridge(
         internal set
     var webView: WebView? = null
         internal set
+    @Volatile
+    var currentModelDisplayName: String? = null
+        internal set
+    @Volatile
+    var currentModelFilesJson: String? = null
+        internal set
+    @Volatile
+    var pageLoaded: Boolean = false
+        internal set
 
     @JavascriptInterface
     fun setContentSize(width: Int, height: Int) {
@@ -173,6 +182,17 @@ fun ModguiScreen(
         ModguiHostBridge(pluginIndex, pluginInfo)
     }
     bridge.pluginIndex = pluginIndex  // keep current after reorders
+    LaunchedEffect(pluginIndex, templateData.pathParameters) {
+        val pathUri = templateData.pathParameters.firstOrNull()?.uri ?: return@LaunchedEffect
+        val path = RackManager.getPluginFilePath(pluginIndex, pathUri)
+        if (!path.isNullOrEmpty()) {
+            val displayName = if (path == "default") "Default" else File(path).nameWithoutExtension
+            bridge.currentModelDisplayName = displayName
+            if (bridge.pageLoaded) {
+                pushModelDisplayToWebView(bridge.webView, displayName)
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
@@ -235,6 +255,17 @@ fun InlineModguiView(
         ModguiHostBridge(pluginIndex, pluginInfo)
     }
     bridge.pluginIndex = pluginIndex  // keep current after reorders
+    LaunchedEffect(pluginIndex, templateData.pathParameters) {
+        val pathUri = templateData.pathParameters.firstOrNull()?.uri ?: return@LaunchedEffect
+        val path = RackManager.getPluginFilePath(pluginIndex, pathUri)
+        if (!path.isNullOrEmpty()) {
+            val displayName = if (path == "default") "Default" else File(path).nameWithoutExtension
+            bridge.currentModelDisplayName = displayName
+            if (bridge.pageLoaded) {
+                pushModelDisplayToWebView(bridge.webView, displayName)
+            }
+        }
+    }
 
     // Content natural size in CSS pixels, reported by JS after load
     var contentWidth by remember { mutableStateOf(0) }
@@ -248,16 +279,12 @@ fun InlineModguiView(
     bridge.onFilePickerRequested = onFilePickerRequested
     bridge.onModelSelected = onModelSelected
 
-    // Push model display name into the modgui WebView when it changes
+    // Push model display name into the modgui WebView when it changes (and cache
+    // on bridge so onPageFinished applies it once the delayed WebView finishes loading).
     LaunchedEffect(modelDisplayName) {
-        if (modelDisplayName != null) {
-            val escaped = modelDisplayName.replace("\\", "\\\\").replace("'", "\\'")
-            bridge.webView?.post {
-                bridge.webView?.evaluateJavascript(
-                    "if(typeof _modSetPathDisplay==='function')_modSetPathDisplay('$escaped');",
-                    null
-                )
-            }
+        bridge.currentModelDisplayName = modelDisplayName
+        if (modelDisplayName != null && bridge.pageLoaded) {
+            pushModelDisplayToWebView(bridge.webView, modelDisplayName)
         }
     }
 
@@ -269,12 +296,9 @@ fun InlineModguiView(
                 val path = f.absolutePath.replace("\\", "\\\\").replace("\"", "\\\"")
                 """{"name":"$name","path":"$path"}"""
             }
-            val escaped = json.replace("'", "\\'")
-            bridge.webView?.post {
-                bridge.webView?.evaluateJavascript(
-                    "if(typeof _modSetModelList==='function')_modSetModelList('$escaped');",
-                    null
-                )
+            bridge.currentModelFilesJson = json
+            if (bridge.pageLoaded) {
+                pushModelFilesToWebView(bridge.webView, json)
             }
         }
     }
@@ -404,9 +428,36 @@ private fun buildModguiWebView(
                 val url = request?.url ?: return null
                 return assetLoader.shouldInterceptRequest(url) ?: super.shouldInterceptRequest(view, request)
             }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                bridge.pageLoaded = true
+                bridge.currentModelFilesJson?.let { pushModelFilesToWebView(view, it) }
+                bridge.currentModelDisplayName?.let { pushModelDisplayToWebView(view, it) }
+            }
         }
         addJavascriptInterface(bridge, "AndroidHost")
         this.loadUrl(loadUrl)
+    }
+}
+
+private fun pushModelDisplayToWebView(webView: WebView?, displayName: String) {
+    val escaped = displayName.replace("\\", "\\\\").replace("'", "\\'")
+    webView?.post {
+        webView.evaluateJavascript(
+            "if(typeof _modSetPathDisplay==='function')_modSetPathDisplay('$escaped');",
+            null
+        )
+    }
+}
+
+private fun pushModelFilesToWebView(webView: WebView?, filesJson: String) {
+    val escaped = filesJson.replace("'", "\\'")
+    webView?.post {
+        webView.evaluateJavascript(
+            "if(typeof _modSetModelList==='function')_modSetModelList('$escaped');",
+            null
+        )
     }
 }
 

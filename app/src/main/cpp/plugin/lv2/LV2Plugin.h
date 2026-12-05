@@ -39,6 +39,8 @@
 #include <mutex>
 #include <condition_variable>
 #include <queue>
+#include <unordered_map>
+#include <utility>
 #else
 struct LilvInstance_;
 struct LilvPlugin_;
@@ -77,6 +79,9 @@ public:
 
     /** Send a file path to the plugin via LV2 patch:Set atom message. */
     void setFilePath(const std::string& propertyUri, const std::string& path) override;
+
+    /** Query the currently loaded or pending file path for a property URI. */
+    std::string getFilePath(const std::string& propertyUri) override;
 
     /** Inject a raw atom message into the plugin's atom input port (for UI→DSP forwarding). */
     void injectAtom(const void* data, uint32_t size) override;
@@ -155,10 +160,13 @@ private:
     LV2_URID patch_property_ = 0;
     LV2_URID patch_value_ = 0;
 
-    // Pending file path for patch:Set delivery
-    std::string pendingFilePath_;
-    std::string pendingFilePropertyUri_;
+    // Pending file paths for patch:Set delivery + tracked paths for state/UI queries
+    std::vector<std::pair<std::string, std::string>> pendingFilePaths_;
+    std::unordered_map<std::string, std::string> trackedFilePaths_;
     std::mutex filePathMutex_;
+
+    std::string toAbstractPath(const std::string& absolutePath) const;
+    std::string toAbsolutePath(const std::string& abstractPath) const;
 
     // Pending raw atom messages from UI (DPF state sync, etc.)
     std::mutex pendingAtomMutex_;

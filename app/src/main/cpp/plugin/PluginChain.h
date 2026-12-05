@@ -53,6 +53,7 @@ public:
     float getParameter(int pluginIndex, uint32_t portIndex) const;
 
     void setPluginFilePath(int pluginIndex, const std::string& propertyUri, const std::string& path);
+    std::string getPluginFilePath(int pluginIndex, const std::string& propertyUri);
 
     /** Inject an atom message into a plugin (thread-safe, holds shared_lock). */
     void injectAtom(int pluginIndex, const void* data, uint32_t size);

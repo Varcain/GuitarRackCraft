@@ -168,6 +168,13 @@ public:
     virtual void setFilePath(const std::string& propertyUri, const std::string& path) {}
 
     /**
+     * Get the currently loaded or pending file path for a property URI (e.g. model/IR file).
+     * @param propertyUri URI of the property to query
+     * @return Absolute file path (or "default"), or empty string if none loaded.
+     */
+    virtual std::string getFilePath(const std::string& propertyUri) { return {}; }
+
+    /**
      * Poll a pending native file-picker request from an out-of-process UI.
      * Hosted VSTs use this to route Wine common dialogs through Android SAF.
      */

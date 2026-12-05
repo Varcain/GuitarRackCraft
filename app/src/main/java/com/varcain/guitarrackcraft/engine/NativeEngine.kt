@@ -243,6 +243,12 @@ class NativeEngine private constructor() {
     external fun nativeSetPluginFilePath(pluginIndex: Int, propertyUri: String, filePath: String)
 
     /**
+     * Query the currently loaded or pending file path for a plugin property URI.
+     * @return Absolute file path (or "default"), or null if none loaded.
+     */
+    external fun nativeGetPluginFilePath(pluginIndex: Int, propertyUri: String): String?
+
+    /**
      * Set a parameter value for a plugin in the rack.
      * @param pluginIndex Index of plugin in chain
      * @param portIndex Index of control port
@@ -526,6 +532,10 @@ class NativeEngine private constructor() {
 
     fun setPluginFilePath(pluginIndex: Int, propertyUri: String, filePath: String) {
         nativeSetPluginFilePath(pluginIndex, propertyUri, filePath)
+    }
+
+    fun getPluginFilePath(pluginIndex: Int, propertyUri: String): String? {
+        return nativeGetPluginFilePath(pluginIndex, propertyUri)
     }
 
     fun setParameter(pluginIndex: Int, portIndex: Int, value: Float) {

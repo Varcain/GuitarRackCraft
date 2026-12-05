@@ -430,10 +430,16 @@ void LV2Plugin::process(const float* const* inputs, float* const* outputs, uint3
         }
     }
 
-    // Forge pending patch:Set message into atom input port
+    // Forge pending patch:Set messages into atom input port
     {
-        std::lock_guard<std::mutex> lock(filePathMutex_);
-        if (!pendingFilePath_.empty()) {
+        std::vector<std::pair<std::string, std::string>> toForge;
+        {
+            std::lock_guard<std::mutex> lock(filePathMutex_);
+            if (!pendingFilePaths_.empty()) {
+                toForge.swap(pendingFilePaths_);
+            }
+        }
+        if (!toForge.empty()) {
             for (auto& ap : atomPorts_) {
                 if (ap.isInput) {
                     auto* buf = atomPortBuffers_[ap.bufferIdx].data();
@@ -442,30 +448,28 @@ void LV2Plugin::process(const float* const* inputs, float* const* outputs, uint3
                     LV2_Atom_Forge_Frame seqFrame;
                     lv2_atom_forge_sequence_head(&forge_, &seqFrame, 0);
 
-                    LV2_Atom_Forge_Frame objFrame;
-                    lv2_atom_forge_frame_time(&forge_, 0);
-                    lv2_atom_forge_object(&forge_, &objFrame, 0, patch_Set_);
+                    for (const auto& [propUri, path] : toForge) {
+                        LV2_Atom_Forge_Frame objFrame;
+                        lv2_atom_forge_frame_time(&forge_, 0);
+                        lv2_atom_forge_object(&forge_, &objFrame, 0, patch_Set_);
 
-                    lv2_atom_forge_key(&forge_, patch_property_);
-                    LV2_URID propUrid = getGlobalUridMap().map(
-                        pendingFilePropertyUri_.c_str());
-                    lv2_atom_forge_urid(&forge_, propUrid);
+                        lv2_atom_forge_key(&forge_, patch_property_);
+                        LV2_URID propUrid = getGlobalUridMap().map(propUri.c_str());
+                        lv2_atom_forge_urid(&forge_, propUrid);
 
-                    lv2_atom_forge_key(&forge_, patch_value_);
-                    lv2_atom_forge_path(&forge_, pendingFilePath_.c_str(),
-                                        pendingFilePath_.size() + 1);
+                        lv2_atom_forge_key(&forge_, patch_value_);
+                        lv2_atom_forge_path(&forge_, path.c_str(), path.size() + 1);
 
-                    lv2_atom_forge_pop(&forge_, &objFrame);
+                        lv2_atom_forge_pop(&forge_, &objFrame);
+
+                        LOGI("process: forged patch:Set for %s -> %s",
+                             propUri.c_str(), path.c_str());
+                    }
+
                     lv2_atom_forge_pop(&forge_, &seqFrame);
-
-                    LOGI("process: forged patch:Set for %s -> %s",
-                         pendingFilePropertyUri_.c_str(),
-                         pendingFilePath_.c_str());
                     break;
                 }
             }
-            pendingFilePath_.clear();
-            pendingFilePropertyUri_.clear();
         }
     }
 
@@ -746,9 +750,46 @@ uint32_t LV2Plugin::getNumOutputPorts() const {
 
 void LV2Plugin::setFilePath(const std::string& propertyUri, const std::string& path) {
     std::lock_guard<std::mutex> lock(filePathMutex_);
-    pendingFilePropertyUri_ = propertyUri;
-    pendingFilePath_ = path;
+    if (path.empty() || path == "None") {
+        trackedFilePaths_.erase(propertyUri);
+    } else {
+        trackedFilePaths_[propertyUri] = path;
+    }
+    bool updated = false;
+    for (auto& entry : pendingFilePaths_) {
+        if (entry.first == propertyUri) {
+            entry.second = path;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        pendingFilePaths_.emplace_back(propertyUri, path);
+    }
     LOGI("setFilePath: property=%s path=%s", propertyUri.c_str(), path.c_str());
+}
+
+std::string LV2Plugin::getFilePath(const std::string& propertyUri) {
+    {
+        std::lock_guard<std::mutex> lock(filePathMutex_);
+        auto it = trackedFilePaths_.find(propertyUri);
+        if (it != trackedFilePaths_.end() && !it->second.empty()) {
+            return it->second;
+        }
+    }
+    // Fallback: query plugin's live state (e.g. file picked directly inside an X11 UI)
+    auto snapshot = saveState();
+    for (const auto& prop : snapshot.properties) {
+        if (prop.keyUri == propertyUri && !prop.value.empty()) {
+            size_t len = prop.value.size();
+            if (len > 0 && prop.value[len - 1] == 0) --len;
+            std::string val(reinterpret_cast<const char*>(prop.value.data()), len);
+            if (!val.empty() && val != "None") {
+                return (prop.typeUri == LV2_ATOM__Path) ? toAbsolutePath(val) : val;
+            }
+        }
+    }
+    return {};
 }
 
 void LV2Plugin::injectAtom(const void* data, uint32_t size) {
@@ -892,20 +933,38 @@ void LV2Plugin::initializePorts() {
 
 // ---------- State path mapping ----------
 
+static bool isBrummerStringPathKey(const std::string& keyUri) {
+    return keyUri.rfind("urn:brummer:", 0) == 0;
+}
+
+static std::string extractPropString(const StateProperty& prop) {
+    if (prop.value.empty()) return {};
+    size_t len = prop.value.size();
+    if (len > 0 && prop.value[len - 1] == 0) --len;
+    return std::string(reinterpret_cast<const char*>(prop.value.data()), len);
+}
+
+std::string LV2Plugin::toAbstractPath(const std::string& abs) const {
+    if (abs.empty() || abs == "default" || abs == "None") return abs;
+    if (!filesDir_.empty() && abs.size() > filesDir_.size() + 1 &&
+        abs.compare(0, filesDir_.size(), filesDir_) == 0 &&
+        abs[filesDir_.size()] == '/') {
+        return abs.substr(filesDir_.size() + 1);
+    }
+    return abs;
+}
+
+std::string LV2Plugin::toAbsolutePath(const std::string& abst) const {
+    if (abst.empty() || abst == "default" || abst == "None") return abst;
+    if (abst[0] != '/' && !filesDir_.empty()) {
+        return filesDir_ + "/" + abst;
+    }
+    return abst;
+}
+
 char* LV2Plugin::mapAbstractPathCallback(LV2_State_Map_Path_Handle handle, const char* absolutePath) {
     auto* self = static_cast<LV2Plugin*>(handle);
-    std::string abs(absolutePath ? absolutePath : "");
-    std::string result;
-
-    // Strip filesDir prefix to produce a relative (abstract) path
-    if (!self->filesDir_.empty() && abs.size() > self->filesDir_.size() + 1 &&
-        abs.compare(0, self->filesDir_.size(), self->filesDir_) == 0 &&
-        abs[self->filesDir_.size()] == '/') {
-        result = abs.substr(self->filesDir_.size() + 1);
-    } else {
-        // Not under filesDir — keep absolute
-        result = abs;
-    }
+    std::string result = self->toAbstractPath(absolutePath ? absolutePath : "");
 
     char* ret = static_cast<char*>(malloc(result.size() + 1));
     if (ret) memcpy(ret, result.c_str(), result.size() + 1);
@@ -914,15 +973,7 @@ char* LV2Plugin::mapAbstractPathCallback(LV2_State_Map_Path_Handle handle, const
 
 char* LV2Plugin::mapAbsolutePathCallback(LV2_State_Map_Path_Handle handle, const char* abstractPath) {
     auto* self = static_cast<LV2Plugin*>(handle);
-    std::string abst(abstractPath ? abstractPath : "");
-    std::string result;
-
-    // If relative, prepend filesDir
-    if (!abst.empty() && abst[0] != '/') {
-        result = self->filesDir_ + "/" + abst;
-    } else {
-        result = abst;
-    }
+    std::string result = self->toAbsolutePath(abstractPath ? abstractPath : "");
 
     char* ret = static_cast<char*>(malloc(result.size() + 1));
     if (ret) memcpy(ret, result.c_str(), result.size() + 1);
@@ -954,6 +1005,7 @@ PluginState LV2Plugin::saveState() {
     }
 
     // State properties via state:interface
+    LV2_State_Status status = LV2_STATE_SUCCESS;
     if (stateInterface_ && stateInterface_->save && instance_) {
         struct SaveContext {
             std::vector<StateProperty>* props;
@@ -985,11 +1037,96 @@ PluginState LV2Plugin::saveState() {
         };
 
         LV2_Handle lv2Handle = lilv_instance_get_handle(instance_);
-        LV2_State_Status status = stateInterface_->save(
+        status = stateInterface_->save(
             lv2Handle, storeCallback, &ctx,
             LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, stateFeatures);
+    }
 
+    // Merge with tracked/pending file paths so models/IRs set while audio is
+    // stopped or still loading asynchronously on the worker thread (where NAM /
+    // rt-neural-generic return 0 properties from save()) are never lost on
+    // preset save or activate() re-instantiation.
+    {
+        auto makeFileProp = [this](const std::string& propUri, const std::string& absPath) {
+            StateProperty p;
+            p.keyUri = propUri;
+            bool brummer = isBrummerStringPathKey(propUri);
+            p.typeUri = brummer ? LV2_ATOM__String : LV2_ATOM__Path;
+            p.flags = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
+            std::string stored = brummer ? absPath : toAbstractPath(absPath);
+            p.value.assign(reinterpret_cast<const uint8_t*>(stored.c_str()),
+                           reinterpret_cast<const uint8_t*>(stored.c_str()) + stored.size() + 1);
+            return p;
+        };
+
+        std::lock_guard<std::mutex> lock(filePathMutex_);
+
+        // 1) Keep trackedFilePaths_ in sync with live paths emitted by the plugin
+        //    (e.g. files picked inside an X11 UI).
+        for (const auto& prop : state.properties) {
+            bool isPathProp = (prop.typeUri == LV2_ATOM__Path) ||
+                              (prop.typeUri == LV2_ATOM__String && isBrummerStringPathKey(prop.keyUri));
+            if (isPathProp) {
+                std::string val = extractPropString(prop);
+                if (!val.empty() && val != "None") {
+                    std::string absVal = (prop.typeUri == LV2_ATOM__Path) ? toAbsolutePath(val) : val;
+                    // Only adopt live plugin value if there isn't a newer undelivered path pending
+                    bool hasPending = false;
+                    for (const auto& pend : pendingFilePaths_) {
+                        if (pend.first == prop.keyUri) { hasPending = true; break; }
+                    }
+                    if (!hasPending) {
+                        trackedFilePaths_[prop.keyUri] = absVal;
+                    }
+                }
+            }
+        }
+
+        // 2) Pending (undelivered) file paths override stale plugin state
+        for (const auto& [propUri, absPath] : pendingFilePaths_) {
+            if (absPath.empty() || absPath == "None") continue;
+            StateProperty synth = makeFileProp(propUri, absPath);
+            bool replaced = false;
+            for (auto& existing : state.properties) {
+                if (existing.keyUri == propUri) {
+                    existing = synth;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                state.properties.push_back(std::move(synth));
+            }
+        }
+
+        // 3) Tracked file paths fill in when the plugin omitted them (e.g. NAM /
+        //    rt-neural-generic with currentModel == nullptr while stopped/loading)
+        for (const auto& [propUri, absPath] : trackedFilePaths_) {
+            if (absPath.empty() || absPath == "None") continue;
+            bool present = false;
+            for (const auto& existing : state.properties) {
+                if (existing.keyUri == propUri) {
+                    std::string val = extractPropString(existing);
+                    if (!val.empty() && val != "None") {
+                        present = true;
+                    }
+                    break;
+                }
+            }
+            if (!present) {
+                state.properties.push_back(makeFileProp(propUri, absPath));
+            }
+        }
+    }
+
+    if (stateInterface_ && stateInterface_->save && instance_) {
         LOGI("saveState: %zu properties, status=%d", state.properties.size(), status);
+        for (const auto& prop : state.properties) {
+            if (prop.typeUri == LV2_ATOM__Path || prop.typeUri == LV2_ATOM__String) {
+                LOGI("saveState:   prop %s (%s) = '%s'",
+                     prop.keyUri.c_str(), prop.typeUri.c_str(), extractPropString(prop).c_str());
+            }
+        }
     }
 
     return state;
@@ -1001,6 +1138,29 @@ bool LV2Plugin::restoreState(const PluginState& state) {
     // Restore control port values
     for (const auto& [portIndex, value] : state.controlPortValues) {
         setParameter(portIndex, value);
+    }
+
+    // Track restored file path properties (so UI can query them immediately and
+    // activate() / saveState() can preserve them even before audio runs).
+    {
+        std::lock_guard<std::mutex> lock(filePathMutex_);
+        for (const auto& prop : state.properties) {
+            bool isPathProp = (prop.typeUri == LV2_ATOM__Path) ||
+                              (prop.typeUri == LV2_ATOM__String && isBrummerStringPathKey(prop.keyUri));
+            if (isPathProp) {
+                std::string val = extractPropString(prop);
+                if (!val.empty() && val != "None") {
+                    trackedFilePaths_[prop.keyUri] =
+                        (prop.typeUri == LV2_ATOM__Path) ? toAbsolutePath(val) : val;
+                } else {
+                    trackedFilePaths_.erase(prop.keyUri);
+                }
+                pendingFilePaths_.erase(
+                    std::remove_if(pendingFilePaths_.begin(), pendingFilePaths_.end(),
+                                   [&](const auto& p) { return p.first == prop.keyUri; }),
+                    pendingFilePaths_.end());
+            }
+        }
     }
 
     // Restore state properties via state:interface
@@ -1038,6 +1198,12 @@ bool LV2Plugin::restoreState(const PluginState& state) {
             lv2Handle, retrieveCallback, &ctx, 0, stateFeatures);
 
         LOGI("restoreState: %zu properties, status=%d", state.properties.size(), status);
+        for (const auto& prop : state.properties) {
+            if (prop.typeUri == LV2_ATOM__Path || prop.typeUri == LV2_ATOM__String) {
+                LOGI("restoreState:   prop %s (%s) = '%s'",
+                     prop.keyUri.c_str(), prop.typeUri.c_str(), extractPropString(prop).c_str());
+            }
+        }
         return status == LV2_STATE_SUCCESS;
     }
 
@@ -1225,6 +1391,10 @@ uint32_t LV2Plugin::getNumOutputPorts() const {
 
 void LV2Plugin::setFilePath(const std::string& propertyUri, const std::string& path) {
     // Stub
+}
+
+std::string LV2Plugin::getFilePath(const std::string& /*propertyUri*/) {
+    return {};
 }
 
 void LV2Plugin::connectPorts() {

@@ -1996,6 +1996,22 @@ fun PluginCard(
                 var modelActiveModelName by rememberSaveable { mutableStateOf<String?>(null) }
                 var modelFiles by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
 
+                // Sync active model/IR display name from native plugin state (restored presets,
+                // Tone3000 selections while navigated away, or files picked inside X11 UI).
+                LaunchedEffect(pluginIndex, plugin.instanceId, modelConfig, isRackVisible) {
+                    val cfg = modelConfig ?: return@LaunchedEffect
+                    val path = withContext(Dispatchers.IO) {
+                        RackManager.getPluginFilePath(pluginIndex, cfg.propertyUri)
+                    }
+                    if (!path.isNullOrEmpty() && path != "None") {
+                        modelActiveModelName = if (path == "default") {
+                            cfg.builtInItems.find { it.second == "default" }?.first ?: "Default"
+                        } else {
+                            java.io.File(path).nameWithoutExtension
+                        }
+                    }
+                }
+
                 // Observe model loaded events from external sources (e.g. Tone3000 download)
                 LaunchedEffect(pluginIndex) {
                     RackManager.modelLoadedEvents.collect { event ->
@@ -2333,6 +2349,13 @@ private fun getModelPluginConfig(pluginId: String): ModelPluginConfig? = when {
         storageDirs = listOf("neural_models", "aidax_models"),
         placeholder = "No model loaded",
         builtInItems = if (pluginId.contains("neural-amp-modeler")) listOf("Default: NAM Profile" to "default") else emptyList()
+    )
+    pluginId.contains("rt-neural-loader") -> ModelPluginConfig(
+        propertyUri = "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-loader#json",
+        extensions = setOf("json", "aidax", "aidadspmodel"),
+        storageDirs = listOf("aidax_models"),
+        placeholder = "No model loaded",
+        builtInItems = listOf("Default: California Clean" to "default")
     )
     pluginId.contains("aidadsp") -> ModelPluginConfig(
         propertyUri = "http://aidadsp.cc/plugins/aidadsp-bundle/rt-neural-generic#json",
@@ -2945,14 +2968,8 @@ private fun ModelPicker(
     val scope = rememberCoroutineScope()
     var modelFiles by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
     var selectedModelIndex by rememberSaveable { mutableStateOf(-1) }
-    var activeModelName by rememberSaveable { mutableStateOf<String?>(null) }
     var isExtracting by remember { mutableStateOf(false) }
     var showDialog by remember { mutableStateOf(false) }
-
-    // Report active model name changes to parent
-    LaunchedEffect(activeModelName) {
-        onActiveModelChanged?.invoke(activeModelName)
-    }
 
     // Report model files changes to parent
     LaunchedEffect(modelFiles) {
@@ -2981,7 +2998,7 @@ private fun ModelPicker(
                         if (models.isNotEmpty()) {
                             modelFiles = models
                             selectedModelIndex = 0
-                            activeModelName = models[0].nameWithoutExtension
+                            onActiveModelChanged?.invoke(models[0].nameWithoutExtension)
                             viewModel.setPluginFilePath(
                                 pluginIndex,
                                 config.propertyUri,
@@ -3009,7 +3026,7 @@ private fun ModelPicker(
 
                 modelFiles = listOf(destFile)
                 selectedModelIndex = 0
-                activeModelName = destFile.nameWithoutExtension
+                onActiveModelChanged?.invoke(destFile.nameWithoutExtension)
                 viewModel.setPluginFilePath(
                     pluginIndex,
                     config.propertyUri,
@@ -3041,7 +3058,7 @@ private fun ModelPicker(
                 } else {
                     java.io.File(path).nameWithoutExtension
                 }
-                activeModelName = name
+                onActiveModelChanged?.invoke(name)
                 viewModel.setPluginFilePath(pluginIndex, config.propertyUri, path)
             },
             onBrowseFiles = {
