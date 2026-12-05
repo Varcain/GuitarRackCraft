@@ -112,6 +112,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.varcain.guitarrackcraft.engine.AudioSettingsManager
 import com.varcain.guitarrackcraft.engine.RackManager
@@ -142,6 +143,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.toMutableStateList
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
@@ -149,60 +151,129 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 
-/** Item positions for drag-drop: (top in viewport px, height px) per plugin index. */
+/**
+ * Compute the vertical graphicsLayer translation that keeps the zoomed-out rack
+ * framed inside the viewport at any scroll position (and seamlessly continuous
+ * across the transition where the scaled rack fits inside the viewport).
+ */
+private fun computeZoomTranslationY(
+    scrollY: Float,
+    contentHeight: Float,
+    viewportHeight: Float,
+    scale: Float
+): Float {
+    if (contentHeight <= viewportHeight || scale >= 1f) return 0f
+    val scaledHeight = contentHeight * scale
+    if (scaledHeight <= viewportHeight) return scrollY
+    val maxScroll = (contentHeight - viewportHeight).coerceAtLeast(1f)
+    return (scrollY / maxScroll) * contentHeight * (1f - scale)
+}
+
+/**
+ * Item positions for drag-drop: unscaled (top in plugin-list px, height px) per plugin index.
+ * Finger coordinates are tracked in viewport space and mapped into unscaled content space
+ * through the inverse zoom transform so dragging stays 1:1 under the finger across zoom-out
+ * and edge auto-scroll.
+ */
 private class ScrollableDragDropState(
-    private val itemPositions: () -> List<Pair<Int, Int>>,
-    private val onMove: (Int, Int) -> Unit
+    private val itemPositions: MutableList<Pair<Int, Int>>,
+    private val pluginListTop: () -> Float,
+    private val onMove: (from: Int, to: Int, displacedOffsetPx: Float) -> Unit
 ) {
     var draggedIndex by mutableStateOf<Int?>(null)
         private set
     var draggedOffset by mutableFloatStateOf(0f)
         private set
-    private var draggedInitialTop = 0
+    var fingerScreenY by mutableFloatStateOf(0f)
+        private set
+
+    private var grabOffsetInItem = 0f
     private var originalIndex = -1
 
-    fun onDragStart(viewportY: Float) {
-        val positions = itemPositions()
-        val y = viewportY.toInt()
-        val idx = positions.indexOfFirst { (top, h) -> y in top until (top + h) }
+    private fun screenToContentY(
+        screenY: Float,
+        scrollY: Float,
+        scale: Float,
+        zoomTranslationY: Float
+    ): Float {
+        val safeScale = scale.coerceAtLeast(0.1f)
+        return (screenY + scrollY - zoomTranslationY) / safeScale
+    }
+
+    fun onDragStart(
+        screenY: Float,
+        scrollY: Float,
+        scale: Float,
+        zoomTranslationY: Float
+    ) {
+        val listTop = pluginListTop()
+        val contentY = screenToContentY(screenY, scrollY, scale, zoomTranslationY)
+        val yInList = (contentY - listTop).toInt()
+        val idx = itemPositions.indexOfFirst { (top, h) -> h > 0 && yInList in top until (top + h) }
         if (idx < 0) return
         draggedIndex = idx
         originalIndex = idx
-        val (top, height) = positions[idx]
-        draggedInitialTop = top + height / 2
+        fingerScreenY = screenY
+        grabOffsetInItem = (contentY - listTop) - itemPositions[idx].first
         draggedOffset = 0f
     }
 
-    fun onDrag(change: Float) {
-        draggedOffset += change
-        val dragged = draggedIndex ?: return
-        val positions = itemPositions()
-        if (dragged >= positions.size) return
-        val (draggedTop, draggedHeight) = positions[dragged]
-        val offsetPx = draggedOffset.toInt()
-        // Use center-to-midpoint: swap when dragged center passes neighbor's midpoint.
-        // This prevents oscillation at boundaries (edge-based triggers jitter).
-        val draggedCenter = draggedTop + draggedHeight / 2 + offsetPx
+    fun onDragTo(
+        screenY: Float,
+        scrollY: Float,
+        scale: Float,
+        zoomTranslationY: Float
+    ) {
+        fingerScreenY = screenY
+        updatePosition(scrollY, scale, zoomTranslationY)
+    }
 
-        val below = (dragged + 1 until positions.size).firstOrNull()
-        val above = (dragged - 1 downTo 0).firstOrNull()
-        val targetIndex = when {
-            below != null && draggedCenter > positions[below].first + positions[below].second / 2 -> below
-            above != null && draggedCenter < positions[above].first + positions[above].second / 2 -> above
-            else -> null
-        }
-        if (targetIndex != null && targetIndex != dragged) {
-            onMove(dragged, targetIndex)
-            val (targetTop, targetHeight) = positions[targetIndex]
-            val shift = if (targetIndex > dragged) {
-                (targetTop + targetHeight) - (draggedTop + draggedHeight)
+    fun updatePosition(
+        scrollY: Float,
+        scale: Float,
+        zoomTranslationY: Float
+    ) {
+        var dragged = draggedIndex ?: return
+        if (dragged >= itemPositions.size) return
+
+        val listTop = pluginListTop()
+        val fingerInList = screenToContentY(fingerScreenY, scrollY, scale, zoomTranslationY) - listTop
+        val desiredTop = fingerInList - grabOffsetInItem
+
+        // Update itemPositions synchronously on each swap so high-rate touch events
+        // never read stale pre-layout positions before the next Compose layout pass.
+        while (true) {
+            val (draggedTop, draggedHeight) = itemPositions[dragged]
+            val draggedCenter = desiredTop + draggedHeight / 2f
+
+            val below = if (dragged + 1 < itemPositions.size) dragged + 1 else null
+            val above = if (dragged - 1 >= 0) dragged - 1 else null
+            val targetIndex = when {
+                below != null && draggedCenter > itemPositions[below].first + itemPositions[below].second / 2f -> below
+                above != null && draggedCenter < itemPositions[above].first + itemPositions[above].second / 2f -> above
+                else -> null
+            } ?: break
+
+            val (targetTop, targetHeight) = itemPositions[targetIndex]
+            val newDisplacedTop: Int
+            if (targetIndex > dragged) {
+                val gap = targetTop - (draggedTop + draggedHeight)
+                newDisplacedTop = draggedTop
+                itemPositions[dragged] = newDisplacedTop to targetHeight
+                itemPositions[targetIndex] = (draggedTop + targetHeight + gap) to draggedHeight
             } else {
-                targetTop - draggedTop
+                val gap = draggedTop - (targetTop + targetHeight)
+                newDisplacedTop = targetTop + draggedHeight + gap
+                itemPositions[targetIndex] = targetTop to draggedHeight
+                itemPositions[dragged] = newDisplacedTop to targetHeight
             }
-            draggedInitialTop += shift
-            draggedOffset -= shift
+            val displacedOffsetPx = (targetTop - newDisplacedTop).toFloat()
+            onMove(dragged, targetIndex, displacedOffsetPx)
+            dragged = targetIndex
             draggedIndex = targetIndex
         }
+
+        draggedOffset = desiredTop - itemPositions[dragged].first
     }
 
     fun onDragEnd(): Pair<Int, Int>? {
@@ -224,10 +295,13 @@ private class ScrollableDragDropState(
 
 @Composable
 private fun rememberScrollableDragDropState(
-    itemPositions: () -> List<Pair<Int, Int>>,
-    onMove: (Int, Int) -> Unit
+    itemPositions: MutableList<Pair<Int, Int>>,
+    pluginListTop: () -> Float,
+    onMove: (from: Int, to: Int, displacedOffsetPx: Float) -> Unit
 ): ScrollableDragDropState {
-    return remember(itemPositions, onMove) { ScrollableDragDropState(itemPositions, onMove) }
+    return remember(itemPositions, pluginListTop, onMove) {
+        ScrollableDragDropState(itemPositions, pluginListTop, onMove)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -700,24 +774,23 @@ fun RackScreen(
         // Drag-reorder state — use scrollable Column so all plugin cards stay in composition (no re-render when scrolling)
         val localPlugins = remember { mutableStateOf(rackPlugins.toMutableStateList()) }
         val scrollState = rememberScrollState()
-        val viewportTopInRoot = remember { mutableStateOf(0f) }
+        val viewportHeightPxState = remember { mutableFloatStateOf(0f) }
+        val contentHeightPxState = remember { mutableFloatStateOf(0f) }
+        val pluginListTopInContent = remember { mutableFloatStateOf(0f) }
         val itemPositions = remember { mutableStateListOf<Pair<Int, Int>>() }
         val swapOffsets = remember { mutableStateMapOf<Long, Float>() }
         val swapAnimTriggers = remember { mutableStateMapOf<Long, Int>() }
         val dragDropState = rememberScrollableDragDropState(
-            itemPositions = { itemPositions.toList() },
-            onMove = { from, to ->
+            itemPositions = itemPositions,
+            pluginListTop = { pluginListTopInContent.floatValue },
+            onMove = { from, to, displacedOffsetPx ->
                 val list = localPlugins.value
                 if (from in list.indices && to in list.indices) {
                     val displaced = list[to]
-                    val positions = itemPositions.toList()
-                    if (from < positions.size && to < positions.size) {
-                        val displacement = (positions[to].first - positions[from].first).toFloat()
-                        if (displacement != 0f) {
-                            swapOffsets[displaced.instanceId] = displacement
-                            swapAnimTriggers[displaced.instanceId] =
-                                (swapAnimTriggers[displaced.instanceId] ?: 0) + 1
-                        }
+                    if (displacedOffsetPx != 0f) {
+                        swapOffsets[displaced.instanceId] = displacedOffsetPx
+                        swapAnimTriggers[displaced.instanceId] =
+                            (swapAnimTriggers[displaced.instanceId] ?: 0) + 1
                     }
                     val item = list.removeAt(from)
                     list.add(to, item)
@@ -741,11 +814,67 @@ fun RackScreen(
         }
 
         val isDragging = dragDropState.draggedIndex != null
-        val listScale by animateFloatAsState(
+        val listScaleState = animateFloatAsState(
             targetValue = if (isDragging) 0.7f else 1f,
             animationSpec = tween(durationMillis = 250),
             label = "rackZoom"
         )
+        val listScale = listScaleState.value
+        val rackDensity = LocalDensity.current
+        val edgeZonePx = remember(rackDensity) { with(rackDensity) { 80.dp.toPx() } }
+        val maxAutoScrollSpeedPx = remember(rackDensity) { with(rackDensity) { 650.dp.toPx() } }
+
+        // Keep the dragged card pinned under the finger while zoom animates and
+        // smoothly auto-scroll when dragging near the top or bottom viewport edge.
+        LaunchedEffect(isDragging) {
+            if (!isDragging) return@LaunchedEffect
+            var lastFrameNs = 0L
+            var scrollRemainder = 0f
+            while (isActive) {
+                withFrameNanos { frameNs ->
+                    val dtSec = if (lastFrameNs == 0L) 0f
+                        else ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    lastFrameNs = frameNs
+
+                    val vpH = viewportHeightPxState.floatValue
+                    val contentH = contentHeightPxState.floatValue
+                    val scale = listScaleState.value
+
+                    if (dtSec > 0f && vpH > 0f && contentH * scale > vpH && scrollState.maxValue > 0) {
+                        val edgeZone = minOf(edgeZonePx, vpH * 0.18f)
+                        val fingerY = dragDropState.fingerScreenY
+                        val scrollDelta = when {
+                            fingerY < edgeZone -> {
+                                val factor = ((edgeZone - fingerY) / edgeZone).coerceIn(0f, 1f)
+                                -maxAutoScrollSpeedPx * factor * factor * dtSec
+                            }
+                            fingerY > vpH - edgeZone -> {
+                                val factor = ((fingerY - (vpH - edgeZone)) / edgeZone).coerceIn(0f, 1f)
+                                maxAutoScrollSpeedPx * factor * factor * dtSec
+                            }
+                            else -> 0f
+                        }
+                        if (scrollDelta != 0f) {
+                            scrollRemainder += scrollDelta
+                            val intDelta = scrollRemainder.toInt()
+                            if (intDelta != 0) {
+                                scrollRemainder -= intDelta
+                                val clamped = (scrollState.value + intDelta).coerceIn(0, scrollState.maxValue)
+                                if (clamped != scrollState.value) {
+                                    scrollState.dispatchRawDelta((clamped - scrollState.value).toFloat())
+                                }
+                            }
+                        } else {
+                            scrollRemainder = 0f
+                        }
+                    }
+
+                    val scrollY = scrollState.value.toFloat()
+                    val ty = computeZoomTranslationY(scrollY, contentH, vpH, scale)
+                    dragDropState.updatePosition(scrollY, scale, ty)
+                }
+            }
+        }
 
         // Block scroll dispatching while a drag is active
         val dragScrollBlocker = remember {
@@ -762,23 +891,43 @@ fun RackScreen(
                 .padding(if (isFullscreenActive) PaddingValues(0.dp) else padding)
         ) {
             val viewportHeight = maxHeight
-            val contentHeight = (viewportHeight / listScale).coerceAtLeast(viewportHeight)
+            viewportHeightPxState.floatValue = constraints.maxHeight.toFloat()
+            val zoomTranslationY = computeZoomTranslationY(
+                scrollY = scrollState.value.toFloat(),
+                contentHeight = contentHeightPxState.floatValue,
+                viewportHeight = viewportHeightPxState.floatValue,
+                scale = listScale
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (isFullscreenActive) Modifier else Modifier.nestedScroll(dragScrollBlocker))
                     .then(if (isFullscreenActive) Modifier else Modifier.verticalScroll(scrollState))
-                    .onGloballyPositioned { coords ->
-                        viewportTopInRoot.value = coords.boundsInWindow().top
-                    }
                     .then(if (isFullscreenActive) Modifier else Modifier.pointerInput(Unit) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = { offset ->
-                            dragDropState.onDragStart(offset.y)
+                            val scrollY = scrollState.value.toFloat()
+                            val scale = listScaleState.value
+                            val ty = computeZoomTranslationY(
+                                scrollY,
+                                contentHeightPxState.floatValue,
+                                viewportHeightPxState.floatValue,
+                                scale
+                            )
+                            // pointerInput is inner to verticalScroll, so offset.y = screenY + scrollY
+                            dragDropState.onDragStart(offset.y - scrollY, scrollY, scale, ty)
                         },
-                        onDrag = { change, dragAmount ->
+                        onDrag = { change, _ ->
                             change.consume()
-                            dragDropState.onDrag(dragAmount.y)
+                            val scrollY = scrollState.value.toFloat()
+                            val scale = listScaleState.value
+                            val ty = computeZoomTranslationY(
+                                scrollY,
+                                contentHeightPxState.floatValue,
+                                viewportHeightPxState.floatValue,
+                                scale
+                            )
+                            dragDropState.onDragTo(change.position.y - scrollY, scrollY, scale, ty)
                         },
                         onDragEnd = {
                             dragDropState.onDragEnd()?.let { (from, to) ->
@@ -794,10 +943,14 @@ fun RackScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (isDragging) Modifier.height(contentHeight) else Modifier.wrapContentHeight())
+                        .wrapContentHeight()
+                        .onGloballyPositioned { coords ->
+                            contentHeightPxState.floatValue = coords.size.height.toFloat()
+                        }
                         .graphicsLayer {
                             scaleX = listScale
                             scaleY = listScale
+                            translationY = zoomTranslationY
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
                         }
                 ) {
@@ -885,7 +1038,10 @@ fun RackScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (isFullscreenActive) Modifier.fillMaxHeight() else Modifier),
+                        .then(if (isFullscreenActive) Modifier.fillMaxHeight() else Modifier)
+                        .onGloballyPositioned { coords ->
+                            pluginListTopInContent.floatValue = coords.positionInParent().y
+                        },
                     verticalArrangement = if (isFullscreenActive) Arrangement.Top else Arrangement.spacedBy(8.dp)
                 ) {
                     localPlugins.value.forEachIndexed { index, plugin ->
@@ -921,12 +1077,10 @@ fun RackScreen(
                                 .then(if (isThisPluginFullscreen) Modifier.fillMaxHeight() else Modifier)
                                 .then(if (hideThisPlugin) Modifier.height(0.dp) else Modifier)
                                 .onGloballyPositioned { coords ->
-                                    if (index < itemPositions.size) {
-                                        val b = coords.boundsInWindow()
-                                        // Use content-space coordinates (add scrollState.value) to match
-                                        // the pointerInput coordinate space which is inner to verticalScroll
-                                        val viewportRelative = (b.top - viewportTopInRoot.value).toInt()
-                                        itemPositions[index] = (viewportRelative + scrollState.value) to b.height.toInt()
+                                    if (index < itemPositions.size && dragDropState.draggedIndex == null) {
+                                        // Pure unscaled layout coords inside the plugin list Column,
+                                        // unaffected by graphicsLayer zoom or scrollState.
+                                        itemPositions[index] = coords.positionInParent().y.toInt() to coords.size.height
                                     }
                                 }
                         ) {
