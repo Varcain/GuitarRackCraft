@@ -19,7 +19,9 @@
 
 #include "UacDescriptor.h"
 #include <algorithm>
+#include <array>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace guitarrackcraft {
 
@@ -37,11 +39,21 @@ constexpr uint8_t kSubClassAS        = 0x02;
 constexpr uint8_t kProtoUac2         = 0x20;
 
 // AC class-specific subtypes
-constexpr uint8_t kAcInputTerminal   = 0x02;
-constexpr uint8_t kAcOutputTerminal  = 0x03;
-constexpr uint8_t kAcFeatureUnit     = 0x06;
-constexpr uint8_t kAcClockSource     = 0x0A;
-constexpr uint8_t kAcClockSelector   = 0x0B;
+constexpr uint8_t kAcInputTerminal       = 0x02;
+constexpr uint8_t kAcOutputTerminal      = 0x03;
+constexpr uint8_t kAcMixerUnit           = 0x04;
+constexpr uint8_t kAcSelectorUnit        = 0x05;
+constexpr uint8_t kAcFeatureUnit         = 0x06;
+constexpr uint8_t kAcEffectUnitUac2      = 0x07;
+constexpr uint8_t kAcProcessingUnitUac1  = 0x07;
+constexpr uint8_t kAcExtensionUnitUac1   = 0x08;
+constexpr uint8_t kAcProcessingUnitUac2  = 0x08;
+constexpr uint8_t kAcExtensionUnitUac2   = 0x09;
+constexpr uint8_t kAcClockSource         = 0x0A;
+constexpr uint8_t kAcClockSelector       = 0x0B;
+constexpr uint8_t kAcSampleRateConverter = 0x0D;
+
+constexpr uint16_t kTerminalUsbStreaming = 0x0101;
 
 // AS class-specific subtypes
 constexpr uint8_t kAsGeneral         = 0x01;
@@ -170,10 +182,13 @@ bool parseUacDescriptors(const uint8_t* data,
         cfgEnd = firstCfgEnd;
     }
 
-    // UAC2 topology maps for resolving bTerminalLink -> clock source
+    // Audio Control topology maps for clock resolution and Feature Unit role classification
     std::unordered_map<uint8_t, uint8_t> terminalToClock;
     std::unordered_map<uint8_t, std::vector<uint8_t>> clockSelectors;
     std::unordered_map<uint8_t, bool> clockSources;
+    std::unordered_map<uint8_t, uint16_t> inputTerminals;
+    std::unordered_map<uint8_t, uint16_t> outputTerminals;
+    std::unordered_map<uint8_t, std::vector<uint8_t>> entitySources;
 
     bool foundAC = false;
     uint8_t curClass = 0;
@@ -225,6 +240,15 @@ bool parseUacDescriptors(const uint8_t* data,
         } else if (bDescType == kDescCsInterface && bLength >= 3) {
             uint8_t subtype = d[2];
             if (curClass == kUsbClassAudio && curSubClass == kSubClassAC) {
+                auto addMultiPinSources = [&](uint8_t unitId, size_t nrPinsOff) {
+                    if (nrPinsOff >= bLength) return;
+                    uint8_t nrPins = d[nrPinsOff];
+                    auto& srcs = entitySources[unitId];
+                    for (uint8_t i = 0; i < nrPins && nrPinsOff + 1 + i < bLength; ++i) {
+                        srcs.push_back(d[nrPinsOff + 1 + i]);
+                    }
+                };
+
                 if (outConfig.uacVersion == 2) {
                     if (subtype == kAcClockSource && bLength >= 8) {
                         clockSources[d[3]] = true;
@@ -239,25 +263,47 @@ bool parseUacDescriptors(const uint8_t* data,
                             clockSelectors[selId] = std::move(pins);
                         }
                     } else if (subtype == kAcInputTerminal && bLength >= 17) {
+                        inputTerminals[d[3]] = readU16LE(d + 4);
                         terminalToClock[d[3]] = d[7];
                     } else if (subtype == kAcOutputTerminal && bLength >= 12) {
+                        outputTerminals[d[3]] = readU16LE(d + 4);
+                        entitySources[d[3]].push_back(d[7]);
                         terminalToClock[d[3]] = d[8];
+                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLength >= 6) {
+                        addMultiPinSources(d[3], 4);
                     } else if (subtype == kAcFeatureUnit && bLength >= 10) {
                         // UAC2 Feature Unit: bUnitID(3), bSourceID(4), bmaControls[0..N](4B each), iFeature(last)
+                        entitySources[d[3]].push_back(d[4]);
                         size_t ctrlBytes = (bLength > 6) ? (bLength - 6) : 0;
                         size_t entries = ctrlBytes / 4;
                         uint8_t numCh = (entries > 1) ? static_cast<uint8_t>(entries - 1) : 0;
                         outConfig.featureUnits.push_back(UacFeatureUnit{d[3], numCh});
+                    } else if (subtype == kAcEffectUnitUac2 && bLength >= 7) {
+                        entitySources[d[3]].push_back(d[6]);
+                    } else if ((subtype == kAcProcessingUnitUac2 || subtype == kAcExtensionUnitUac2) && bLength >= 8) {
+                        addMultiPinSources(d[3], 6);
+                    } else if (subtype == kAcSampleRateConverter && bLength >= 5) {
+                        entitySources[d[3]].push_back(d[4]);
                     }
                 } else {
-                    if (subtype == kAcFeatureUnit && bLength >= 7) {
+                    if (subtype == kAcInputTerminal && bLength >= 12) {
+                        inputTerminals[d[3]] = readU16LE(d + 4);
+                    } else if (subtype == kAcOutputTerminal && bLength >= 9) {
+                        outputTerminals[d[3]] = readU16LE(d + 4);
+                        entitySources[d[3]].push_back(d[7]);
+                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLength >= 6) {
+                        addMultiPinSources(d[3], 4);
+                    } else if (subtype == kAcFeatureUnit && bLength >= 7) {
                         // UAC1 Feature Unit: bUnitID(3), bSourceID(4), bControlSize(5), bmaControls..., iFeature
+                        entitySources[d[3]].push_back(d[4]);
                         uint8_t ctrlSize = d[5];
                         if (ctrlSize > 0 && bLength >= static_cast<size_t>(7 + ctrlSize)) {
                             size_t entries = (bLength - 7) / ctrlSize;
                             uint8_t numCh = (entries > 1) ? static_cast<uint8_t>(entries - 1) : 0;
                             outConfig.featureUnits.push_back(UacFeatureUnit{d[3], numCh});
                         }
+                    } else if ((subtype == kAcProcessingUnitUac1 || subtype == kAcExtensionUnitUac1) && bLength >= 8) {
+                        addMultiPinSources(d[3], 6);
                     }
                 }
             } else if (pending.active && curClass == kUsbClassAudio && curSubClass == kSubClassAS) {
@@ -374,6 +420,94 @@ bool parseUacDescriptors(const uint8_t* data,
 
         for (auto& alt : outConfig.captureAlts) resolveClock(alt);
         for (auto& alt : outConfig.playbackAlts) resolveClock(alt);
+    }
+
+    // Classify Feature Units by Audio Control signal-flow topology so callers can unmute
+    // USB playback/capture paths while muting hardware direct-monitoring (sidetone) paths.
+    if (!outConfig.featureUnits.empty()) {
+        std::unordered_map<uint8_t, std::vector<uint8_t>> entitySinks;
+        for (const auto& kv : entitySources) {
+            for (uint8_t src : kv.second) {
+                entitySinks[src].push_back(kv.first);
+            }
+        }
+
+        std::unordered_set<uint8_t> usbInputTerminals;
+        std::unordered_set<uint8_t> usbOutputTerminals;
+        for (const auto& kv : inputTerminals) {
+            if (kv.second == kTerminalUsbStreaming) {
+                usbInputTerminals.insert(kv.first);
+            }
+        }
+        for (const auto& alt : outConfig.playbackAlts) {
+            if (alt.terminalLink != 0) {
+                usbInputTerminals.insert(alt.terminalLink);
+            }
+        }
+        for (const auto& kv : outputTerminals) {
+            if (kv.second == kTerminalUsbStreaming) {
+                usbOutputTerminals.insert(kv.first);
+            }
+        }
+        for (const auto& alt : outConfig.captureAlts) {
+            if (alt.terminalLink != 0) {
+                usbOutputTerminals.insert(alt.terminalLink);
+            }
+        }
+
+        auto traverse = [](uint8_t startId,
+                           const std::unordered_map<uint8_t, std::vector<uint8_t>>& adj,
+                           auto&& onNode) {
+            std::array<bool, 256> visited{};
+            std::vector<uint8_t> stack;
+            visited[startId] = true;
+            stack.push_back(startId);
+            while (!stack.empty()) {
+                uint8_t cur = stack.back();
+                stack.pop_back();
+                auto it = adj.find(cur);
+                if (it == adj.end()) continue;
+                for (uint8_t next : it->second) {
+                    if (!visited[next]) {
+                        visited[next] = true;
+                        onNode(next);
+                        stack.push_back(next);
+                    }
+                }
+            }
+        };
+
+        for (auto& fu : outConfig.featureUnits) {
+            bool hasUsbIn = false;
+            bool hasPhysIn = false;
+            bool hasUsbOut = false;
+            bool hasPhysOut = false;
+
+            traverse(fu.unitId, entitySources, [&](uint8_t id) {
+                if (usbInputTerminals.count(id)) {
+                    hasUsbIn = true;
+                } else if (inputTerminals.count(id)) {
+                    hasPhysIn = true;
+                }
+            });
+            traverse(fu.unitId, entitySinks, [&](uint8_t id) {
+                if (usbOutputTerminals.count(id)) {
+                    hasUsbOut = true;
+                } else if (outputTerminals.count(id)) {
+                    hasPhysOut = true;
+                }
+            });
+
+            if (hasPhysIn && !hasUsbIn && hasPhysOut && !hasUsbOut) {
+                fu.role = UacFeatureUnitRole::DirectMonitor;
+            } else if (hasUsbIn && (hasPhysOut || !hasUsbOut)) {
+                fu.role = UacFeatureUnitRole::Playback;
+            } else if (hasUsbOut && (hasPhysIn || !hasUsbIn)) {
+                fu.role = UacFeatureUnitRole::Capture;
+            } else {
+                fu.role = UacFeatureUnitRole::Unknown;
+            }
+        }
     }
 
     return true;

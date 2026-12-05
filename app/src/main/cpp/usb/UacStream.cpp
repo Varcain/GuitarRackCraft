@@ -442,16 +442,44 @@ bool UacStream::negotiateUac1SampleRate(const UacDeviceConfig& devCfg,
     return false;
 }
 
-void UacStream::unmuteFeatureUnits(const UacDeviceConfig& devCfg) {
-    uint8_t unmute = 0;
+void UacStream::configureFeatureUnits(const UacDeviceConfig& devCfg) {
     for (const auto& fu : devCfg.featureUnits) {
+        const char* roleName = "unknown";
+        uint8_t muteVal = 0;
+        switch (fu.role) {
+            case UacFeatureUnitRole::Playback:
+                roleName = "playback";
+                muteVal = 0;
+                break;
+            case UacFeatureUnitRole::Capture:
+                roleName = "capture";
+                muteVal = 0;
+                break;
+            case UacFeatureUnitRole::DirectMonitor:
+                // Explicitly mute hardware sidetone/direct-monitor paths so the dry guitar
+                // signal does not bleed into the headphones alongside processed USB playback.
+                roleName = "direct-monitor";
+                muteVal = 1;
+                break;
+            case UacFeatureUnitRole::Unknown:
+                LOGI("UAC Feature Unit %u (unknown role, %u ch): leaving untouched",
+                     fu.unitId, fu.numChannels);
+                continue;
+        }
+
         uint16_t wIndex = static_cast<uint16_t>((static_cast<uint16_t>(fu.unitId) << 8) | devCfg.acInterfaceNum);
-        // Unmute master (ch 0) and per-channel mutes (ch 1..numChannels); ignore STALL/errors.
+        // Apply to master (ch 0) and per-channel mutes (ch 1..numChannels); ignore STALL/errors.
         uint8_t maxCh = std::min<uint8_t>(fu.numChannels, 8);
+        uint32_t okCount = 0;
         for (uint8_t ch = 0; ch <= maxCh; ++ch) {
             uint16_t wValue = static_cast<uint16_t>(0x0100u | ch);
-            usbControlTransfer(usbFd_, 0x21, 0x01, wValue, wIndex, &unmute, 1, 100);
+            if (usbControlTransfer(usbFd_, 0x21, 0x01, wValue, wIndex, &muteVal, 1, 100) >= 0) {
+                ++okCount;
+            }
         }
+        LOGI("UAC Feature Unit %u (%s, %u ch): %s (ok=%u/%u)",
+             fu.unitId, roleName, fu.numChannels,
+             muteVal ? "muted" : "unmuted", okCount, static_cast<unsigned>(maxCh + 1u));
     }
 }
 
@@ -540,8 +568,8 @@ bool UacStream::start(int usbFd,
         }
     }
 
-    // 8. Best-effort unmute of Feature Units (master + individual channels).
-    unmuteFeatureUnits(devCfg);
+    // 8. Configure Feature Units by topology: unmute playback/capture, mute hardware sidetone.
+    configureFeatureUnits(devCfg);
 
     // 9. Compute framing, ring sizing, and pre-allocate all RT buffers & URBs.
     uint32_t blockFrames = (config.requestedBlockFrames > 0)

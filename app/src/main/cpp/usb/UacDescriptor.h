@@ -62,9 +62,17 @@ struct UacEndpointInfo {
     bool supportsSampleRate(uint32_t rate) const;
 };
 
+enum class UacFeatureUnitRole : uint8_t {
+    Unknown = 0,
+    Playback,       // USB streaming -> physical output (including post-mixer master output)
+    Capture,        // Physical input -> USB streaming (including shared capture/monitor input)
+    DirectMonitor,  // Physical input -> physical output only (hardware sidetone/passthrough)
+};
+
 struct UacFeatureUnit {
     uint8_t unitId = 0;
     uint8_t numChannels = 0;        // number of logical channels beyond master (ch 0)
+    UacFeatureUnitRole role = UacFeatureUnitRole::Unknown;
 };
 
 struct UacDeviceConfig {

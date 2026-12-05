@@ -125,6 +125,7 @@ void testUac1FullDuplex() {
     assert(cfg.featureUnits.size() == 1);
     assert(cfg.featureUnits[0].unitId == 5);
     assert(cfg.featureUnits[0].numChannels == 2);
+    assert(cfg.featureUnits[0].role == UacFeatureUnitRole::Playback);
     assert(cfg.playbackAlts.size() == 2);
     assert(cfg.captureAlts.size() == 1);
 
@@ -220,6 +221,7 @@ void testUac2MultiConfigAndClocks() {
     assert(parseUacDescriptors(raw.data(), raw.size(), 2, cfg));
     assert(cfg.uacVersion == 2);
     assert(cfg.featureUnits.size() == 1 && cfg.featureUnits[0].numChannels == 2);
+    assert(cfg.featureUnits[0].role == UacFeatureUnitRole::Playback);
     assert(cfg.playbackAlts.size() == 1);
     assert(cfg.captureAlts.size() == 1);
 
@@ -331,11 +333,155 @@ void testPcmCodecs() {
 
 } // namespace
 
+void testFeatureUnitTopologyRoles() {
+    auto findRole = [](const UacDeviceConfig& cfg, uint8_t unitId) -> UacFeatureUnitRole {
+        for (const auto& fu : cfg.featureUnits) {
+            if (fu.unitId == unitId) return fu.role;
+        }
+        assert(false && "Feature unit ID not found");
+        return UacFeatureUnitRole::Unknown;
+    };
+
+    // 1. UAC 1.0 topology with playback FU, capture FU, sidetone/direct-monitor FU, and post-mixer master FU.
+    {
+        std::vector<uint8_t> body;
+        appendIface(body, 0, 0, 0, 0x01, 0x01, 0x00); // AC iface 0, UAC1
+
+        // IT 1: USB Streaming (0x0101)
+        body.insert(body.end(), {12, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0});
+        // IT 2: Physical Microphone/Instrument (0x0201)
+        body.insert(body.end(), {12, 0x24, 0x02, 2, 0x01, 0x02, 0, 1, 0x01, 0x00, 0, 0});
+        // FU 10 (Playback): IT 1 -> FU 10
+        body.insert(body.end(), {10, 0x24, 0x06, 10, 1, 1, 0x01, 0x02, 0x02, 0});
+        // FU 11 (Capture): IT 2 -> FU 11
+        body.insert(body.end(), {9, 0x24, 0x06, 11, 2, 1, 0x01, 0x02, 0});
+        // FU 12 (DirectMonitor / Sidetone): IT 2 -> FU 12
+        body.insert(body.end(), {9, 0x24, 0x06, 12, 2, 1, 0x01, 0x02, 0});
+        // Mixer 20: blends FU 10 (USB playback) + FU 12 (dry sidetone)
+        body.insert(body.end(), {13, 0x24, 0x04, 20, 2, 10, 12, 2, 0x03, 0x00, 0, 0x00, 0});
+        // FU 13 (Master Output): Mixer 20 -> FU 13
+        body.insert(body.end(), {10, 0x24, 0x06, 13, 20, 1, 0x01, 0x02, 0x02, 0});
+        // OT 3: USB Streaming (0x0101) <- FU 11
+        body.insert(body.end(), {9, 0x24, 0x03, 3, 0x01, 0x01, 0, 11, 0});
+        // OT 4: Headphones (0x0302) <- FU 13
+        body.insert(body.end(), {9, 0x24, 0x03, 4, 0x02, 0x03, 0, 13, 0});
+
+        // Minimal full-duplex AS interfaces
+        appendIface(body, 1, 1, 1, 0x01, 0x02, 0x00);
+        body.insert(body.end(), {7, 0x24, 0x01, 1, 1, 0x01, 0x00});
+        body.insert(body.end(), {11, 0x24, 0x02, 1, 2, 2, 16, 1});
+        pushU24(body, 48000);
+        body.insert(body.end(), {9, 0x05, 0x01, 0x05, 200, 0, 1, 0, 0});
+
+        appendIface(body, 2, 1, 1, 0x01, 0x02, 0x00);
+        body.insert(body.end(), {7, 0x24, 0x01, 3, 1, 0x01, 0x00});
+        body.insert(body.end(), {11, 0x24, 0x02, 1, 1, 2, 16, 1});
+        pushU24(body, 48000);
+        body.insert(body.end(), {9, 0x05, 0x82, 0x05, 100, 0, 1, 0, 0});
+
+        std::vector<uint8_t> raw;
+        appendDeviceDesc(raw);
+        appendConfigHeader(raw, 1, body);
+
+        UacDeviceConfig cfg;
+        assert(parseUacDescriptors(raw.data(), raw.size(), 1, cfg));
+        assert(cfg.featureUnits.size() == 4);
+        assert(findRole(cfg, 10) == UacFeatureUnitRole::Playback);
+        assert(findRole(cfg, 11) == UacFeatureUnitRole::Capture);
+        assert(findRole(cfg, 12) == UacFeatureUnitRole::DirectMonitor);
+        assert(findRole(cfg, 13) == UacFeatureUnitRole::Playback);
+    }
+
+    // 2. UAC 2.0 topology with direct-monitor FU, shared capture/monitor FU, USB loopback FU, and orphan FU.
+    {
+        std::vector<uint8_t> body;
+        appendIface(body, 0, 0, 0, 0x01, 0x01, 0x20); // AC iface 0, UAC2
+        body.insert(body.end(), {8, 0x24, 0x0A, 41, 0x03, 0x07, 0, 0}); // Clock 41
+
+        auto pushUac2It = [&](uint8_t id, uint16_t termType) {
+            std::vector<uint8_t> it(17, 0);
+            it[0] = 17; it[1] = 0x24; it[2] = 0x02; it[3] = id;
+            it[4] = static_cast<uint8_t>(termType & 0xFFu);
+            it[5] = static_cast<uint8_t>((termType >> 8) & 0xFFu);
+            it[7] = 41;
+            body.insert(body.end(), it.begin(), it.end());
+        };
+        auto pushUac2Ot = [&](uint8_t id, uint16_t termType, uint8_t srcId) {
+            std::vector<uint8_t> ot(12, 0);
+            ot[0] = 12; ot[1] = 0x24; ot[2] = 0x03; ot[3] = id;
+            ot[4] = static_cast<uint8_t>(termType & 0xFFu);
+            ot[5] = static_cast<uint8_t>((termType >> 8) & 0xFFu);
+            ot[7] = srcId;
+            ot[8] = 41;
+            body.insert(body.end(), ot.begin(), ot.end());
+        };
+        auto pushUac2Fu = [&](uint8_t id, uint8_t srcId, uint8_t ch) {
+            std::vector<uint8_t> fu(6 + static_cast<size_t>(ch + 1) * 4, 0);
+            fu[0] = static_cast<uint8_t>(fu.size());
+            fu[1] = 0x24; fu[2] = 0x06; fu[3] = id; fu[4] = srcId;
+            body.insert(body.end(), fu.begin(), fu.end());
+        };
+
+        pushUac2It(1, 0x0101); // USB Streaming IT
+        pushUac2It(2, 0x0603); // Physical Line/Instrument IT
+        pushUac2It(5, 0x0201); // Physical Mic IT (shared input test)
+
+        pushUac2Fu(10, 1, 2);  // Playback FU: IT 1 -> FU 10 -> Mixer 20 -> OT 4
+        pushUac2Fu(12, 2, 1);  // DirectMonitor FU: IT 2 -> FU 12 -> Mixer 20 -> OT 4
+        pushUac2Fu(11, 5, 1);  // Shared Capture FU: IT 5 -> FU 11 -> Selector 21 -> OT 3 AND Mixer 20 -> OT 4
+        pushUac2Fu(14, 1, 2);  // USB-to-USB loopback FU: IT 1 -> FU 14 -> Selector 21 -> OT 3
+        pushUac2Fu(15, 99, 1); // Orphan FU
+
+        // Mixer 20: inputs FU 10, FU 12, FU 11
+        body.insert(body.end(), {16, 0x24, 0x04, 20, 3, 10, 12, 11, 2, 0x03, 0, 0, 0, 0, 0, 0});
+        // Selector 21: inputs FU 11, FU 14
+        body.insert(body.end(), {9, 0x24, 0x05, 21, 2, 11, 14, 0, 0});
+
+        pushUac2Ot(3, 0x0101, 21); // USB Streaming OT <- Selector 21
+        pushUac2Ot(4, 0x0302, 20); // Headphones OT <- Mixer 20
+
+        // Minimal full-duplex UAC2 AS interfaces
+        appendIface(body, 1, 1, 1, 0x01, 0x02, 0x20);
+        {
+            std::vector<uint8_t> asg(16, 0);
+            asg[0] = 16; asg[1] = 0x24; asg[2] = 0x01; asg[3] = 1;
+            asg[5] = 1; asg[6] = 1; asg[10] = 2;
+            body.insert(body.end(), asg.begin(), asg.end());
+        }
+        body.insert(body.end(), {6, 0x24, 0x02, 1, 4, 24});
+        body.insert(body.end(), {7, 0x05, 0x01, 0x05, 64, 0, 1});
+
+        appendIface(body, 2, 1, 1, 0x01, 0x02, 0x20);
+        {
+            std::vector<uint8_t> asg(16, 0);
+            asg[0] = 16; asg[1] = 0x24; asg[2] = 0x01; asg[3] = 3;
+            asg[5] = 1; asg[6] = 1; asg[10] = 2;
+            body.insert(body.end(), asg.begin(), asg.end());
+        }
+        body.insert(body.end(), {6, 0x24, 0x02, 1, 4, 24});
+        body.insert(body.end(), {7, 0x05, 0x82, 0x05, 64, 0, 1});
+
+        std::vector<uint8_t> raw;
+        appendDeviceDesc(raw);
+        appendConfigHeader(raw, 1, body);
+
+        UacDeviceConfig cfg;
+        assert(parseUacDescriptors(raw.data(), raw.size(), 1, cfg));
+        assert(cfg.featureUnits.size() == 5);
+        assert(findRole(cfg, 10) == UacFeatureUnitRole::Playback);
+        assert(findRole(cfg, 11) == UacFeatureUnitRole::Capture);
+        assert(findRole(cfg, 12) == UacFeatureUnitRole::DirectMonitor);
+        assert(findRole(cfg, 14) == UacFeatureUnitRole::Unknown);
+        assert(findRole(cfg, 15) == UacFeatureUnitRole::Unknown);
+    }
+}
+
 int main() {
     testUac1FullDuplex();
     testUac2MultiConfigAndClocks();
     testMalformedAndHalfDuplex();
     testPcmCodecs();
+    testFeatureUnitTopologyRoles();
     std::printf("All UAC descriptor & PCM tests passed!\n");
     return 0;
 }

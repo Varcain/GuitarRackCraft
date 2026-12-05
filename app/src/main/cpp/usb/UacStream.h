@@ -101,7 +101,7 @@ private:
     void ioThreadFunc();
     bool negotiateUac2SampleRate(const UacDeviceConfig& devCfg, uint32_t requested, uint32_t& outRate);
     bool negotiateUac1SampleRate(const UacDeviceConfig& devCfg, uint32_t requested, uint32_t& outRate);
-    void unmuteFeatureUnits(const UacDeviceConfig& devCfg);
+    void configureFeatureUnits(const UacDeviceConfig& devCfg);
     bool setInterfaceAlt(uint8_t iface, uint8_t alt);
     bool setUac1EndpointRate(uint8_t epAddr, uint32_t rate);
 
