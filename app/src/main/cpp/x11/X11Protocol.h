@@ -60,6 +60,7 @@ namespace X11Op {
     static constexpr uint8_t GetSelectionOwner = 23;
     static constexpr uint8_t SendEvent = 25;
     static constexpr uint8_t QueryPointer = 38;
+    static constexpr uint8_t WarpPointer = 41;
     static constexpr uint8_t CreatePixmap = 53;
     static constexpr uint8_t FreePixmap = 54;
     static constexpr uint8_t CopyArea = 62;
@@ -117,6 +118,8 @@ inline const char* x11OpcodeName(uint8_t op) {
         case 26: return "GrabPointer";
         case 31: return "GrabKeyboard";
         case X11Op::QueryPointer: return "QueryPointer";
+        case 40: return "TranslateCoordinates";
+        case X11Op::WarpPointer: return "WarpPointer";
         case 42: return "SetInputFocus";
         case 43: return "GetInputFocus";
         case 55: return "CreateGC";
