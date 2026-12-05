@@ -197,25 +197,28 @@ LV2Plugin::LV2Plugin(const LilvPlugin* plugin, LilvWorld* world, float sampleRat
         return;
     }
 
-    if (!checkRequiredFeatures(plugin_, world_)) {
-        LOGE("Plugin has unsupported required features, skipping instantiation");
-        return;
-    }
-
     buildFeatures();
 
-    instance_ = lilv_plugin_instantiate(plugin_, sampleRate, instanceFeatures_.data());
-    if (!instance_) {
-        LOGE("Failed to instantiate LV2 plugin");
-        return;
+    {
+        std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
+        if (!checkRequiredFeatures(plugin_, world_)) {
+            LOGE("Plugin has unsupported required features, skipping instantiation");
+            return;
+        }
+
+        instance_ = lilv_plugin_instantiate(plugin_, sampleRate, instanceFeatures_.data());
+        if (!instance_) {
+            LOGE("Failed to instantiate LV2 plugin");
+            return;
+        }
+
+        initializePorts();
+        connectPorts();
+
+        // Query state:interface extension
+        const void* si = lilv_instance_get_extension_data(instance_, LV2_STATE__interface);
+        stateInterface_ = static_cast<const LV2_State_Interface*>(si);
     }
-
-    initializePorts();
-    connectPorts();
-
-    // Query state:interface extension
-    const void* si = lilv_instance_get_extension_data(instance_, LV2_STATE__interface);
-    stateInterface_ = static_cast<const LV2_State_Interface*>(si);
     if (stateInterface_) {
         LOGI("Plugin provides state:interface (save=%p restore=%p)",
              (void*)stateInterface_->save, (void*)stateInterface_->restore);
@@ -227,6 +230,7 @@ LV2Plugin::~LV2Plugin() {
     deactivate();
     if (instance_) {
         if (!guitarrackcraft::isCreatingPluginUI()) {
+            std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
             lilv_instance_free(instance_);
         }
         instance_ = nullptr;
@@ -272,36 +276,43 @@ void LV2Plugin::activate(float sampleRate, uint32_t bufferSize) {
             std::this_thread::yield();
         }
         stopWorker();
-        lilv_instance_free(instance_);
-        instance_ = nullptr;
-    }
-
-    if (!checkRequiredFeatures(plugin_, world_)) {
-        LOGE("Plugin has unsupported required features, skipping re-instantiation");
-        return;
     }
 
     buildFeatures();
 
-    instance_ = lilv_plugin_instantiate(plugin_, sampleRate, instanceFeatures_.data());
-    if (!instance_) {
-        LOGE("Failed to re-instantiate LV2 plugin");
-        return;
+    {
+        std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
+        if (instance_) {
+            lilv_instance_free(instance_);
+            instance_ = nullptr;
+        }
+
+        if (!checkRequiredFeatures(plugin_, world_)) {
+            LOGE("Plugin has unsupported required features, skipping re-instantiation");
+            return;
+        }
+
+        instance_ = lilv_plugin_instantiate(plugin_, sampleRate, instanceFeatures_.data());
+        if (!instance_) {
+            LOGE("Failed to re-instantiate LV2 plugin");
+            return;
+        }
+
+        initializePorts();
+        connectPorts();
+
+        // Re-query state:interface after re-instantiation
+        const void* si = lilv_instance_get_extension_data(instance_, LV2_STATE__interface);
+        stateInterface_ = static_cast<const LV2_State_Interface*>(si);
+
+        LOGI("activate: ports control=%zu audioIn=%zu audioOut=%zu atom=%zu",
+             controlPorts_.size(), audioInputPorts_.size(), audioOutputPorts_.size(),
+             atomPorts_.size());
+
+        lilv_instance_activate(instance_);
     }
 
-    initializePorts();
-    connectPorts();
-
-    // Re-query state:interface after re-instantiation
-    const void* si = lilv_instance_get_extension_data(instance_, LV2_STATE__interface);
-    stateInterface_ = static_cast<const LV2_State_Interface*>(si);
-
-    LOGI("activate: ports control=%zu audioIn=%zu audioOut=%zu atom=%zu",
-         controlPorts_.size(), audioInputPorts_.size(), audioOutputPorts_.size(),
-         atomPorts_.size());
-
     if (instance_) {
-        lilv_instance_activate(instance_);
         startWorker();
     }
 
@@ -578,6 +589,8 @@ PluginInfo LV2Plugin::getInfo() const {
     if (!plugin_) {
         return info;
     }
+
+    std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
     
     const LilvNode* uri = lilv_plugin_get_uri(plugin_);
     const LilvNode* name = lilv_plugin_get_name(plugin_);
@@ -927,8 +940,11 @@ PluginState LV2Plugin::saveState() {
     if (!plugin_) return state;
 
     // Plugin URI
-    const LilvNode* uri = lilv_plugin_get_uri(plugin_);
-    if (uri) state.pluginUri = lilv_node_as_string(uri);
+    {
+        std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
+        const LilvNode* uri = lilv_plugin_get_uri(plugin_);
+        if (uri) state.pluginUri = lilv_node_as_string(uri);
+    }
 
     // Control port values
     for (size_t k = 0; k < controlPorts_.size(); ++k) {

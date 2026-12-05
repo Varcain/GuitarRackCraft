@@ -32,6 +32,11 @@ namespace guitarrackcraft {
 
 #if defined(HAVE_LV2) && HAVE_LV2 == 1
 
+std::mutex& getLilvWorldMutex() {
+    static auto* mutex = new std::mutex();
+    return *mutex;
+}
+
 std::string resolveX11UIBinaryPath(const LilvUI* ui, const LilvPlugin* plugin, LilvWorld* world) {
     const LilvNode* binaryUri = lilv_ui_get_binary_uri(ui);
     if (!binaryUri) return {};

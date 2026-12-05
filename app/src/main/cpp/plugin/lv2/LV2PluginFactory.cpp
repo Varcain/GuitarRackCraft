@@ -55,12 +55,15 @@ LV2PluginFactory::LV2PluginFactory(const std::string& lv2Path, const std::string
 }
 
 LV2PluginFactory::~LV2PluginFactory() {
+    std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
     if (world_) {
         lilv_world_free(world_);
+        world_ = nullptr;
     }
 }
 
 bool LV2PluginFactory::initialize() {
+    std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
     if (initialized_) {
         return true;
     }
@@ -143,27 +146,33 @@ std::vector<PluginInfo> LV2PluginFactory::enumeratePlugins() {
 }
 
 std::unique_ptr<IPlugin> LV2PluginFactory::createPlugin(const std::string& pluginId) {
-    if (!initialized_ || !world_) {
-        return nullptr;
+    const LilvPlugin* plugin = nullptr;
+    LilvWorld* world = nullptr;
+    {
+        std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
+        if (!initialized_ || !world_) {
+            return nullptr;
+        }
+        world = world_;
+
+        LilvNode* uri = lilv_new_uri(world_, pluginId.c_str());
+        if (!uri) {
+            LOGE("Invalid plugin URI: %s", pluginId.c_str());
+            return nullptr;
+        }
+
+        const LilvPlugins* plugins = lilv_world_get_all_plugins(world_);
+        plugin = lilv_plugins_get_by_uri(plugins, uri);
+        lilv_node_free(uri);
     }
 
-    LilvNode* uri = lilv_new_uri(world_, pluginId.c_str());
-    if (!uri) {
-        LOGE("Invalid plugin URI: %s", pluginId.c_str());
-        return nullptr;
-    }
-    
-    const LilvPlugins* plugins = lilv_world_get_all_plugins(world_);
-    const LilvPlugin* plugin = lilv_plugins_get_by_uri(plugins, uri);
-    lilv_node_free(uri);
-    
     if (!plugin) {
         LOGE("LV2 plugin not found: %s", pluginId.c_str());
         return nullptr;
     }
-    
+
     static constexpr float kDefaultSampleRate = 48000.0f;
-    auto lv2Plugin = std::make_unique<LV2Plugin>(plugin, world_, kDefaultSampleRate, filesDir_);
+    auto lv2Plugin = std::make_unique<LV2Plugin>(plugin, world, kDefaultSampleRate, filesDir_);
     if (!lv2Plugin->hasInstance()) {
         LOGE("LV2 plugin could not be instantiated (binary missing or load failed): %s", pluginId.c_str());
         return nullptr;

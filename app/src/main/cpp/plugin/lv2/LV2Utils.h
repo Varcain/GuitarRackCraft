@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <string>
 
 #if defined(HAVE_LV2) && HAVE_LV2 == 1
@@ -28,6 +29,11 @@
 namespace guitarrackcraft {
 
 #if defined(HAVE_LV2) && HAVE_LV2 == 1
+
+/** Global mutex protecting all non-realtime LilvWorld access, including
+ *  lilv_plugin_instantiate / lilv_instance_free (world->libs refcounting
+ *  and dlopen/dlclose are not thread-safe in lilv) and world metadata queries. */
+std::mutex& getLilvWorldMutex();
 
 /** Resolve the X11 UI binary path from a lilv UI entry.
  *  Tries the parsed file URI first, then falls back to bundle root + filename.
