@@ -1469,6 +1469,19 @@ bool WineHostProcess::start() {
     return true;
 }
 
+bool WineHostProcess::isAlive() {
+    if (pid_ <= 0) return false;
+    int status = 0;
+    pid_t r = ::waitpid(pid_, &status, WNOHANG);
+    if (r == 0) return true;
+    if (r == pid_ || (r < 0 && errno == ECHILD)) {
+        LOGW("WineHostProcess: pid=%d exited unexpectedly (status=%d)", pid_, status);
+        pid_ = -1;
+        return false;
+    }
+    return true;
+}
+
 bool WineHostProcess::waitFor(int timeoutMs) {
     if (pid_ <= 0) return true;
     const int slice_ms = 10;

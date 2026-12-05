@@ -72,6 +72,8 @@ public:
     bool waitFor(int timeoutMs);
     void killHard();
     bool isRunning() const { return pid_ > 0; }
+    /** Non-blocking liveness probe (reaps pid_ via waitpid(WNOHANG) if already exited). */
+    bool isAlive();
     pid_t pid() const { return pid_; }
     const std::string& logPath() const { return hostLog_; }
 

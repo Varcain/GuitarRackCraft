@@ -8,6 +8,7 @@
 #include "../launcher/WineHostProcess.h"
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,11 @@ private:
     // from the guest snapshot. Used as a fallback for legacy guest builds.
     mutable std::vector<float> paramMirror_;
 
+    // Deferred state to restore if restoreState() was called before the Wine
+    // guest booted (e.g. preset loaded while the audio engine was stopped).
+    std::optional<guitarrackcraft::PluginState> pendingRestoreState_;
+
+    void shutdownGuest();
     bool requestGuestState(uint32_t command, const std::string& path,
                            uint64_t size, uint64_t* outSize,
                            std::string* error) const;

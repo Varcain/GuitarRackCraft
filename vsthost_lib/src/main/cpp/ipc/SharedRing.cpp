@@ -56,6 +56,12 @@ int32_t SharedRing::pullAudio(float* outL, float* outR, int32_t maxFrames) {
     return static_cast<int32_t>(take);
 }
 
+void SharedRing::flushOutput() {
+    if (!data_) return;
+    const uint64_t head = __atomic_load_n(&data_->audio_head, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&data_->audio_tail, head, __ATOMIC_RELEASE);
+}
+
 int32_t SharedRing::pushInput(const float* interleavedStereo, int32_t numFrames) {
     if (!data_) return 0;
 

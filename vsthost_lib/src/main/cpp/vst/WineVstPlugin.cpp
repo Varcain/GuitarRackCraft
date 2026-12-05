@@ -136,7 +136,8 @@ WineVstPlugin::WineVstPlugin(RegistryEntry entry,
 }
 
 WineVstPlugin::~WineVstPlugin() {
-    if (active_.load()) deactivate();
+    deactivate();
+    shutdownGuest();
     /* Tear down the X11 server for this plugin so port 6000+N is freed.
      * Without this, the listening socket leaks: removing the plugin from
      * the rack leaves the X11NativeDisplay alive in g_displays, its
@@ -147,12 +148,11 @@ WineVstPlugin::~WineVstPlugin() {
      * fails with ERROR_INVALID_WINDOW_HANDLE (1400). Especially visible
      * after a wine subprocess crashes mid-init (TONEX / AmpliTube).
      *
-     * Not in deactivate(): an engine restart (buffer size, sample rate,
-     * stop/start) deactivates and re-activates this same plugin, and the
-     * rack's editor SurfaceView stays attached to this display throughout.
-     * A display recreated under it never gets a surface, so the editor
-     * would freeze on its last frame while touches still reach wine. The
-     * next guest reconnects to the running server instead. */
+     * Not in deactivate(): an engine stop/start or restart deactivates and
+     * re-activates this same plugin while the rack's editor SurfaceView stays
+     * attached. Keeping both the X11 display and the Wine guest alive across
+     * deactivate()/activate() avoids white-screening the editor and resetting
+     * plugin state when the audio engine pauses or restarts. */
     guitarrackcraft::destroyX11Display(displayNumber_);
     // Kept across deactivate/activate (the same instance reuses them);
     // nothing else opens this instance's files once it is gone.
@@ -161,10 +161,28 @@ WineVstPlugin::~WineVstPlugin() {
 }
 
 void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
-    if (active_.load()) return;
     sampleRate_ = sampleRate;
     bufferSize_ = bufferSize ? bufferSize : 1024;
     interleaved_.assign(static_cast<size_t>(bufferSize_) * 2, 0.0f);
+
+    // If the Wine guest is already running (e.g. engine stop/start or buffer
+    // size restart), keep it alive so the X11 editor stays rendered and all
+    // internal VST state/presets are preserved without rebooting Wine.
+    if (guest_ && guest_->isAlive() && ring_ && ring_->valid()) {
+        ring_->flushOutput();
+        ring_->setMicActive(true);
+        active_.store(true, std::memory_order_release);
+        LOGI("WineVstPlugin[%s] resumed existing guest pid=%d sr=%.0f bs=%u",
+             entry_.displayName.c_str(), guest_->pid(), sampleRate, bufferSize_);
+        return;
+    }
+
+    // If a previous guest exited unexpectedly, clean up its handles first.
+    if (guest_ || ring_ || picker_) {
+        LOGW("WineVstPlugin[%s] previous guest no longer alive; restarting",
+             entry_.displayName.c_str());
+        shutdownGuest();
+    }
 
     // Per-instance shm + picker files (paths set in the constructor).
     ::mkdir((filesDir_ + "/tmp").c_str(), 0700);  // idempotent — ignore EEXIST
@@ -295,13 +313,33 @@ void WineVstPlugin::activate(float sampleRate, uint32_t bufferSize) {
         }
     }
 
-    active_.store(true);
+    active_.store(true, std::memory_order_release);
     LOGI("WineVstPlugin[%s] activated pid=%d sr=%.0f bs=%u",
          entry_.displayName.c_str(), guest_->pid(), sampleRate, bufferSize_);
+
+    if (pendingRestoreState_.has_value()) {
+        auto deferred = std::move(*pendingRestoreState_);
+        pendingRestoreState_.reset();
+        LOGI("WineVstPlugin[%s] applying deferred preset state after guest boot",
+             entry_.displayName.c_str());
+        restoreState(deferred);
+    }
 }
 
 void WineVstPlugin::deactivate() {
-    if (!active_.exchange(false)) return;
+    if (!active_.exchange(false, std::memory_order_acq_rel)) return;
+    // Keep the Wine subprocess and IPC rings alive while the plugin remains
+    // in the rack: stopping/restarting the audio engine should pause audio
+    // flow without tearing down the VST editor (white screen) or resetting
+    // plugin state. Actual process shutdown runs in ~WineVstPlugin().
+    LOGI("WineVstPlugin[%s] paused audio (keeping guest pid=%d alive, underruns=%d)",
+         entry_.displayName.c_str(),
+         guest_ ? guest_->pid() : -1,
+         underruns_.load(std::memory_order_relaxed));
+}
+
+void WineVstPlugin::shutdownGuest() {
+    active_.store(false, std::memory_order_release);
     if (ring_) ring_->signalStop();
     if (guest_) {
         if (!guest_->waitFor(3000)) {
@@ -313,14 +351,14 @@ void WineVstPlugin::deactivate() {
     ring_.reset();
     picker_.reset();
     guest_.reset();
-    LOGI("WineVstPlugin[%s] deactivated (underruns=%d)",
+    LOGI("WineVstPlugin[%s] guest shut down (underruns=%d)",
          entry_.displayName.c_str(), underruns_.load(std::memory_order_relaxed));
 }
 
 void WineVstPlugin::process(const float* const* inputs,
                             float* const* outputs,
                             uint32_t numFrames) {
-    if (!ring_ || !inputs || !outputs) {
+    if (!active_.load(std::memory_order_acquire) || !ring_ || !inputs || !outputs) {
         // Not active or no ring: silence outputs. Don't pass-through —
         // that would mask the underlying failure to the audio chain.
         if (outputs) {
@@ -588,6 +626,10 @@ bool WineVstPlugin::restoreGuestStateBlob(const std::vector<uint8_t>& blob) cons
 }
 
 guitarrackcraft::PluginState WineVstPlugin::saveState() {
+    if ((!ring_ || !ring_->guestReady()) && pendingRestoreState_.has_value()) {
+        return *pendingRestoreState_;
+    }
+
     guitarrackcraft::PluginState ps;
     ps.pluginUri = entry_.uuid;
     ps.format    = entry_.format;
@@ -619,6 +661,13 @@ guitarrackcraft::PluginState WineVstPlugin::saveState() {
 }
 
 bool WineVstPlugin::restoreState(const guitarrackcraft::PluginState& state) {
+    if (!ring_ || !ring_->guestReady()) {
+        pendingRestoreState_ = state;
+        LOGI("WineVstPlugin[%s]: guest not booted yet; deferred state restore (%zu props, %zu params)",
+             entry_.displayName.c_str(), state.properties.size(), state.controlPortValues.size());
+        return true;
+    }
+
     bool hadStateBlob = false;
     bool restoredStateBlob = false;
     for (const auto& prop : state.properties) {

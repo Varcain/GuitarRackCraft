@@ -27,6 +27,10 @@ public:
     // underrun). Non-blocking, lock-free, RT-safe.
     int32_t pullAudio(float* outL, float* outR, int32_t maxFrames);
 
+    // Host: discard any buffered frames in the output ring (e.g. on engine
+    // resume after a pause while the guest stayed alive).
+    void flushOutput();
+
     // Host (UI thread): enqueue a parameter change for the guest.
     // Drops the message silently if the param ring is full.
     void pushParam(int32_t index, float value);
