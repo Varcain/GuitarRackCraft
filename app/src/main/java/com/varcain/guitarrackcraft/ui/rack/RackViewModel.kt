@@ -21,10 +21,8 @@ package com.varcain.guitarrackcraft.ui.rack
 
 import android.app.Application
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.varcain.guitarrackcraft.engine.AudioDecoder
 import com.varcain.guitarrackcraft.engine.AudioEngine
 import com.varcain.guitarrackcraft.engine.AudioSettingsManager
 import com.varcain.guitarrackcraft.engine.AudioStreamInfo
@@ -37,7 +35,7 @@ import com.varcain.guitarrackcraft.engine.RecordingManager
 import com.varcain.guitarrackcraft.engine.RecentPresetsManager
 import com.varcain.guitarrackcraft.engine.UiType
 import com.varcain.guitarrackcraft.engine.UsbAudioManager
-import com.varcain.guitarrackcraft.engine.WavPlayer
+import com.varcain.guitarrackcraft.playback.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,7 +44,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class RackPlugin(
     val index: Int,
@@ -119,27 +116,8 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
     private val _blockingOperation = MutableStateFlow<String?>(null)
     val blockingOperation: StateFlow<String?> = _blockingOperation.asStateFlow()
 
-    // WAV playback state
-    private val _wavLoaded = MutableStateFlow(false)
-    val wavLoaded: StateFlow<Boolean> = _wavLoaded.asStateFlow()
-
-    private val _wavDurationSec = MutableStateFlow(0.0)
-    val wavDurationSec: StateFlow<Double> = _wavDurationSec.asStateFlow()
-
-    private val _wavPositionSec = MutableStateFlow(0.0)
-    val wavPositionSec: StateFlow<Double> = _wavPositionSec.asStateFlow()
-
-    private val _isWavPlaying = MutableStateFlow(false)
-    val isWavPlaying: StateFlow<Boolean> = _isWavPlaying.asStateFlow()
-
-    private val _loadedFileName = MutableStateFlow<String?>(null)
-    val loadedFileName: StateFlow<String?> = _loadedFileName.asStateFlow()
-
-    private val _wavRepeat = MutableStateFlow(false)
-    val wavRepeat: StateFlow<Boolean> = _wavRepeat.asStateFlow()
-
-    private val _wavProcessEffects = MutableStateFlow(false)
-    val wavProcessEffects: StateFlow<Boolean> = _wavProcessEffects.asStateFlow()
+    /** Tracks played along with the live guitar. */
+    val playback = PlaybackController(application, viewModelScope)
 
     // Recording state
     private val _isRecording = MutableStateFlow(false)
@@ -223,9 +201,11 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             _streamInfo.value = AudioEngine.getStreamInfo()
             _sampleRate.value = AudioEngine.getSampleRate()
             _bufferFrameCount.value = AudioEngine.getBufferFrameCount()
+            playback.onEngineStarted()
         } else {
             _streamInfo.value = AudioStreamInfo()
             _bufferFrameCount.value = 0
+            playback.onEngineStopped()
         }
     }
 
@@ -386,7 +366,11 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         refreshSessionState(false)
     }
 
-    fun toggleRecording(context: Context) {
+    /**
+     * Starts or stops recording. Recorded over tracks, it is a take: added
+     * to them when it stops, where it was played.
+     */
+    fun toggleRecording(context: Context, asTake: Boolean = playback.tracks.value.isNotEmpty()) {
         if (_isRecording.value) {
             stopRecording()
         } else {
@@ -394,19 +378,25 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                 _errorMessage.value = "Start the engine first to record"
                 return
             }
-            val started = RecordingManager.startRecording(context)
-            _isRecording.value = started
-            if (!started) {
+            val dry = if (asTake) playback.beforeTake() else emptySet()
+            val files = RecordingManager.startRecordingFiles(context)
+            _isRecording.value = files != null
+            if (files == null) {
                 _errorMessage.value = "Failed to start recording"
+            } else {
+                _recordingDurationSec.value = 0.0
             }
+            playback.onRecordingStarted(files, asTake, dry)
         }
     }
 
     fun stopRecording() {
         if (_isRecording.value) {
+            val duration = RecordingManager.getRecordingDurationSec()
             RecordingManager.stopRecording()
             _isRecording.value = false
             _recordingDurationSec.value = 0.0
+            playback.onRecordingStopped(duration)
         }
     }
 
@@ -444,121 +434,6 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshRack(forceNewInstanceIds: Boolean = false) {
         updateRackState(forceNewInstanceIds)
-    }
-
-    /** Load a WAV the engine reads as is: the app's own recordings. */
-    fun loadWav(path: String, fileName: String? = null) {
-        viewModelScope.launch {
-            try {
-                if (!AudioEngine.isRunning()) {
-                    _errorMessage.value = "Start the engine first to load audio"
-                    return@launch
-                }
-                loadWavNow(path, fileName ?: path.substringAfterLast('/'))
-            } catch (e: Exception) {
-                _errorMessage.value = "Failed to load WAV: ${e.message}"
-            }
-        }
-    }
-
-    /**
-     * Load an audio file in any format Android reads: decoded to a WAV in
-     * the cache, which the engine reads into memory, so it goes right after.
-     */
-    fun loadAudio(uri: Uri, fileName: String) {
-        viewModelScope.launch {
-            if (!AudioEngine.isRunning()) {
-                _errorMessage.value = "Start the engine first to load audio"
-                return@launch
-            }
-            val cacheDir = getApplication<Application>().cacheDir
-            val decoded = File(cacheDir, "playback.wav")
-            try {
-                withBlockingOperation("Loading $fileName…") {
-                    withContext(Dispatchers.IO) {
-                        // Earlier versions left a copy of every file loaded here
-                        cacheDir.listFiles { f -> f.name.startsWith("wav_playback_") }?.forEach { it.delete() }
-                        AudioDecoder.decodeToWav(getApplication(), uri, decoded)
-                    }
-                    loadWavNow(decoded.absolutePath, fileName)
-                }
-            } catch (e: Exception) {
-                _errorMessage.value = "Can't play $fileName: ${e.message ?: "unsupported format"}"
-            } finally {
-                withContext(Dispatchers.IO) { decoded.delete() }
-            }
-        }
-    }
-
-    private suspend fun loadWavNow(path: String, fileName: String) {
-        val success = withContext(Dispatchers.IO) { WavPlayer.load(path) }
-        if (success) {
-            _wavLoaded.value = true
-            _wavDurationSec.value = WavPlayer.getDurationSec()
-            _wavPositionSec.value = 0.0
-            _isWavPlaying.value = false
-            _loadedFileName.value = fileName
-            _errorMessage.value = null
-        } else {
-            _errorMessage.value = "Failed to load $fileName"
-        }
-    }
-
-    fun wavPlay() {
-        try {
-            WavPlayer.play()
-            _isWavPlaying.value = WavPlayer.isPlaying()
-        } catch (_: Exception) { }
-    }
-
-    fun wavPause() {
-        try {
-            WavPlayer.pause()
-            _isWavPlaying.value = false
-        } catch (_: Exception) { }
-    }
-
-    fun wavSeek(positionSec: Double) {
-        try {
-            WavPlayer.seek(positionSec)
-            _wavPositionSec.value = positionSec
-        } catch (_: Exception) { }
-    }
-
-    fun updateWavPosition() {
-        try {
-            _wavPositionSec.value = WavPlayer.getPositionSec()
-            _isWavPlaying.value = WavPlayer.isPlaying()
-        } catch (_: Exception) { }
-    }
-
-    fun unloadWav() {
-        try {
-            WavPlayer.unload()
-            _wavLoaded.value = false
-            _wavDurationSec.value = 0.0
-            _wavPositionSec.value = 0.0
-            _isWavPlaying.value = false
-            _loadedFileName.value = null
-        } catch (_: Exception) { }
-    }
-
-    fun wavRestart() {
-        wavSeek(0.0)
-        wavPlay()
-    }
-
-    fun wavToggleRepeat() {
-        _wavRepeat.value = !_wavRepeat.value
-    }
-
-    fun wavToggleProcessEffects() {
-        setWavProcessEffects(!_wavProcessEffects.value)
-    }
-
-    fun setWavProcessEffects(enabled: Boolean) {
-        _wavProcessEffects.value = enabled
-        NativeEngine.getInstance().setWavBypassChain(!enabled)
     }
 
     fun setPluginFilePath(pluginIndex: Int, propertyUri: String, filePath: String) {
@@ -711,7 +586,11 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadRecordingPreset(json: String) {
+    /**
+     * Loads a recording's preset into the rack. With [onDone], it is told
+     * how it went instead of the rack's message.
+     */
+    fun loadRecordingPreset(json: String, onDone: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val engine = NativeEngine.getInstance()
             val ok = try {
@@ -733,10 +612,10 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.e("AudioLifecycle", "loadRecordingPreset failed: ${e.message}", e)
                 false
             }
-            if (ok) {
-                _presetMessage.value = "Recording preset loaded"
-            } else {
-                _presetMessage.value = "Failed to load recording preset"
+            when {
+                onDone != null -> onDone(ok)
+                ok -> _presetMessage.value = "Recording preset loaded"
+                else -> _presetMessage.value = "Failed to load recording preset"
             }
         }
     }

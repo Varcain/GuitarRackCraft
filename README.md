@@ -15,7 +15,7 @@ It also includes **experimental** support for hosting Windows VST2/VST3 plugins 
 - Native X11 plugin UIs rendered on Android via custom X11 server + EGL
 - Host Windows VST2/VST3 plugins (x86/x64) via Wine + FEX emulation - see [Windows VST plugins](#windows-vst-plugins)
 - Neural amp modeling (NAM, AIDA-X)
-- WAV file playback through the effects chain
+- Play along with up to 8 tracks (backing tracks, guitar DIs, recordings): each played dry, as recorded or through the effects chain (reamping), with volume, pan, offset, loop and saved sessions; export the mix as WAV or FLAC
 - Audio recording (raw input + processed output)
 - Preset save/restore
 

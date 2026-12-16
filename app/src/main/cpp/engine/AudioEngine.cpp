@@ -148,6 +148,11 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
     inputBuffer_.assign(callbackFrameCount_, 0.0f);
     outputBufferLeft_.assign(callbackFrameCount_, 0.0f);
     outputBufferRight_.assign(callbackFrameCount_, 0.0f);
+    directLeft_.assign(callbackFrameCount_, 0.0f);
+    directRight_.assign(callbackFrameCount_, 0.0f);
+    rackInput_.assign(callbackFrameCount_, 0.0f);
+    chainInput_.assign(callbackFrameCount_, 0.0f);
+    session_.setSampleRate(sampleRate_);
     vstSampleFrames_ = 0;
     debugLogFrames_ = 0;
 
@@ -200,6 +205,8 @@ void AudioEngine::stop() {
     }
 
     closeStreams();
+    // The tracks stop with the engine, not to go on by themselves when it starts again
+    session_.stop();
     LOGI("stop() done");
 }
 
@@ -297,135 +304,114 @@ void AudioEngine::resetClipping() {
     outputClipping_.store(false);
 }
 
-// --- WAV playback ---
+// --- Playback session ---
 
-bool AudioEngine::loadWav(const std::string& path) {
+float AudioEngine::loadSessionTrack(int slot, const std::string& sourcePath,
+                                   const std::string& recordedPath, TrackTone tone,
+                                   float gain, float pan, double offsetSec) {
     if (!isRunning_) {
-        LOGE("loadWav: engine not running");
-        return false;
+        LOGE("loadSessionTrack: engine not running");
+        return 0.0f;
     }
-    wavPause();
-    std::vector<float> samples;
-    uint32_t fileRate = 44100;
-    uint32_t numChannels = 1;
-    if (!guitarrackcraft::readWavFile(path, samples, fileRate, numChannels)) {
-        return false;
-    }
-    // Convert to mono if stereo (samples are interleaved L,R,L,R,...)
-    std::vector<float> mono;
-    if (numChannels == 2) {
-        size_t numFrames = samples.size() / 2;
-        mono.resize(numFrames);
-        for (size_t i = 0; i < numFrames; ++i) {
-            mono[i] = (samples[i * 2] + samples[i * 2 + 1]) * 0.5f;
+    // The rate it is loaded at: a restart at another rate meanwhile makes setTrack refuse it
+    const float rate = session_.sampleRate();
+    auto load = [rate](const std::string& path) -> std::unique_ptr<TrackAudio> {
+        std::vector<float> samples;
+        uint32_t fileRate = 44100;
+        uint32_t numChannels = 1;
+        if (!guitarrackcraft::readWavFile(path, samples, fileRate, numChannels)) return nullptr;
+        auto track = TrackAudio::fromInterleaved(samples, numChannels, fileRate, rate);
+        if (track) {
+            LOGI("Track loaded: %zu frames, %zu channel(s) at %.0f Hz (from %u Hz, %u channel(s)): %s",
+                 track->frames(), track->channels.size(), rate, fileRate, numChannels,
+                 path.c_str());
         }
-    } else {
-        mono = std::move(samples);
+        return track;
+    };
+    auto source = load(sourcePath);
+    if (!source) {
+        LOGE("loadSessionTrack: no audio in %s", sourcePath.c_str());
+        return 0.0f;
     }
-    wavBuffer_.clear();
-    resampleToEngineRate(mono, fileRate, wavBuffer_);
-    wavLengthFrames_ = wavBuffer_.size();
-    wavPositionFrames_.store(0);
-    wavPlaying_.store(false);
-    LOGI("WAV loaded: %zu frames at %.0f Hz (from %u Hz)", wavLengthFrames_, sampleRate_, fileRate);
-    return true;
-}
-
-void AudioEngine::unloadWav() {
-    wavPlaying_.store(false);
-    wavBuffer_.clear();
-    wavLengthFrames_ = 0;
-    wavPositionFrames_.store(0);
-}
-
-void AudioEngine::wavPlay() {
-    if (!wavBuffer_.empty()) {
-        wavPlaying_.store(true);
+    std::unique_ptr<TrackAudio> recorded;
+    if (!recordedPath.empty()) {
+        recorded = load(recordedPath);
+        if (!recorded) LOGE("loadSessionTrack: no audio in %s", recordedPath.c_str());
     }
+    const auto offset = static_cast<int64_t>(std::llround(offsetSec * rate));
+    return session_.setTrack(slot, std::move(source), std::move(recorded), tone, gain, pan, offset) ? rate : 0.0f;
 }
 
-void AudioEngine::wavPause() {
-    wavPlaying_.store(false);
+bool AudioEngine::startRecording(const std::string& rawPath, const std::string& processedPath) {
+    recordMix_.store(false);
+    takeStartFrame_.store(kNoTakeStart);
+    takeArmed_.store(true);
+    return recorder_.startRecording(rawPath, processedPath, sampleRate_);
 }
 
-void AudioEngine::wavSeekToFrame(size_t frame) {
-    size_t end = wavLengthFrames_;
-    if (end > 0 && frame > end) {
-        frame = end;
+bool AudioEngine::startMixRecording(const std::string& rawPath, const std::string& mixPath) {
+    recordMix_.store(true);
+    takeStartFrame_.store(kNoTakeStart);
+    takeArmed_.store(true);
+    return recorder_.startRecording(rawPath, mixPath, sampleRate_);
+}
+
+double AudioEngine::getTakeStartSec() const {
+    const int64_t frame = takeStartFrame_.load();
+    const float rate = session_.sampleRate();
+    return frame != kNoTakeStart && rate > 0.0f ? static_cast<double>(frame) / rate
+                                                : std::numeric_limits<double>::quiet_NaN();
+}
+
+double AudioEngine::getRoundTripLatencyMs() const {
+    if (uacStream_) {
+        return uacStream_->getLatencyMs();  // capture to playback already
     }
-    wavPositionFrames_.store(frame);
-}
-
-double AudioEngine::getWavDurationSec() const {
-    if (sampleRate_ <= 0.0f || wavLengthFrames_ == 0) return 0.0;
-    return static_cast<double>(wavLengthFrames_) / sampleRate_;
-}
-
-double AudioEngine::getWavPositionSec() const {
-    if (sampleRate_ <= 0.0f) return 0.0;
-    return static_cast<double>(wavPositionFrames_.load()) / sampleRate_;
-}
-
-bool AudioEngine::isWavPlaying() const {
-    return wavPlaying_.load();
-}
-
-bool AudioEngine::isWavLoaded() const {
-    return !wavBuffer_.empty();
-}
-
-
-void AudioEngine::resampleToEngineRate(const std::vector<float>& src,
-                                       uint32_t srcRate,
-                                       std::vector<float>& dst) {
-    if (src.empty() || sampleRate_ <= 0.0f) {
-        dst.clear();
-        return;
+    if (inputStream_ && outputStream_) {
+        auto in = inputStream_->calculateLatencyMillis();
+        auto out = outputStream_->calculateLatencyMillis();
+        if (in && out) return in.value() + out.value();
     }
-    if (static_cast<float>(srcRate) == sampleRate_) {
-        dst = src;
-        return;
-    }
-    double ratio = sampleRate_ / static_cast<double>(srcRate);
-    size_t outFrames = static_cast<size_t>(std::round(src.size() * ratio));
-    if (outFrames == 0) {
-        dst.clear();
-        return;
-    }
-    dst.resize(outFrames);
-    for (size_t i = 0; i < outFrames; ++i) {
-        double srcIdx = i / ratio;
-        size_t j = static_cast<size_t>(srcIdx);
-        float frac = static_cast<float>(srcIdx - j);
-        if (j + 1 >= src.size()) {
-            dst[i] = src[src.size() - 1];
-        } else {
-            dst[i] = src[j] * (1.0f - frac) + src[j + 1] * frac;
-        }
-    }
+    return 2.0 * getLatencyMs();
 }
 
 void AudioEngine::processAudioBlock(const float* liveInputMono,
                                     float* outLeft,
                                     float* outRight,
                                     int32_t numFrames) {
-    // Input source: WAV playback or live input (Oboe mic / Direct USB UAC)
-    const bool useWav = wavPlaying_.load() && !wavBuffer_.empty();
+    // Session tracks: those with the Rack tone go into the rack with the
+    // live input (Oboe mic / Direct USB UAC); the others are mixed in after.
+    const bool buffersFit = static_cast<size_t>(numFrames) <= directLeft_.size() &&
+                            static_cast<size_t>(numFrames) <= chainInput_.size();
+    // A take starting is seen before rendering: tracks switched out of the
+    // rack for it were switched before it was armed, so this render plays
+    // them so. It waits for them to fade out of the rack (below).
+    const bool recording = recorder_.isRecording();
+    if (takeArmed_.load(std::memory_order_relaxed) && takeArmed_.exchange(false)) {
+        takeFramesFed_ = 0;
+        takeAnchored_ = false;
+        takeSettling_ = true;
+    }
+    PlaybackSession::Block session;
+    if (buffersFit) {
+        session = session_.render(directLeft_.data(), directRight_.data(), rackInput_.data(), numFrames);
+    }
+    const bool rackTracks = session.active && session.rack;
+    const bool directTracks = session.active && session.direct;
+
+    const float liveTarget = liveGainTarget_.load(std::memory_order_relaxed);
     const float* activeInput = liveInputMono;
-    if (useWav) {
-        size_t pos = wavPositionFrames_.load();
-        size_t len = wavLengthFrames_;
-        size_t maxBuf = std::min(static_cast<size_t>(numFrames), inputBuffer_.size());
-        size_t toCopy = std::min(maxBuf, len > pos ? len - pos : 0);
-        if (toCopy > 0) {
-            std::memcpy(inputBuffer_.data(), wavBuffer_.data() + pos, toCopy * sizeof(float));
-            wavPositionFrames_.store(pos + toCopy);
+    if (buffersFit && (rackTracks || liveGain_ != 1.0f || liveTarget != 1.0f)) {
+        const float maxStep = 1.0f / std::max(1.0f, sampleRate_ * PlaybackSession::kFadeSeconds);
+        float* in = chainInput_.data();
+        for (int32_t i = 0; i < numFrames; ++i) {
+            const float diff = liveTarget - liveGain_;
+            if (diff != 0.0f) {
+                liveGain_ = std::fabs(diff) <= maxStep ? liveTarget : liveGain_ + (diff > 0.0f ? maxStep : -maxStep);
+            }
+            in[i] = liveInputMono[i] * liveGain_ + (rackTracks ? rackInput_[i] : 0.0f);
         }
-        if (toCopy < maxBuf) {
-            std::memset(inputBuffer_.data() + toCopy, 0, (maxBuf - toCopy) * sizeof(float));
-            wavPlaying_.store(false);
-        }
-        activeInput = inputBuffer_.data();
+        activeInput = in;
     }
 
     // Input peak metering and clipping
@@ -448,8 +434,8 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     outputPtrs_[0] = outLeft;
     outputPtrs_[1] = outRight;
 
-    // Skip chain processing when bypassed (during preset load) or WAV bypass active
-    if (chainBypass_.load() || (useWav && wavBypassChain_.load())) {
+    // Skip chain processing when bypassed (during preset load)
+    if (chainBypass_.load()) {
         std::memcpy(outLeft, activeInput, static_cast<size_t>(numFrames) * sizeof(float));
         std::memcpy(outRight, activeInput, static_cast<size_t>(numFrames) * sizeof(float));
     } else {
@@ -520,6 +506,30 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
         cpuLoad_.store(load);
     }
 
+    // Feed recorder (lock-free ring buffer write) with the rack's input and
+    // output: the guitar alone, so takes can be layered. A mix being
+    // recorded gets the output with the direct tracks, below.
+    if (takeSettling_ && !session.rackLeaving) takeSettling_ = false;
+    const bool feeding = recording && !takeSettling_;
+    const bool recordMix = recordMix_.load(std::memory_order_relaxed);
+    if (feeding) {
+        if (!takeAnchored_ && session.playing && session.startFrame >= 0) {
+            // Frames fed before the transport started were played over its start
+            takeStartFrame_.store(session.startFrame - takeFramesFed_);
+            takeAnchored_ = true;
+        }
+        takeFramesFed_ += numFrames;
+        if (!recordMix) recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
+    }
+
+    if (directTracks) {
+        for (int32_t i = 0; i < numFrames; ++i) {
+            outLeft[i] += directLeft_[i];
+            outRight[i] += directRight_[i];
+        }
+    }
+    if (feeding && recordMix) recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
+
     // Output peak metering
     float outputPeak = 0.0f;
     bool outputClip = false;
@@ -532,23 +542,20 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     outputPeakLevel_.store(outputPeakHold_);
     if (outputClip) outputClipping_.store(true);
 
-    // Feed recorder (lock-free ring buffer write)
-    if (recorder_.isRecording()) {
-        recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
-    }
-
     // Rate-limited debug: input/output levels (once per second by frame count, zero clock syscalls)
     debugLogFrames_ += static_cast<uint32_t>(numFrames);
     uint32_t logInterval = sampleRate_ > 0.0f ? static_cast<uint32_t>(sampleRate_) : 48000u;
     if (debugLogFrames_ >= logInterval) {
         debugLogFrames_ = 0;
+        const char* track = !session.active ? "off"
+            : rackTracks ? (directTracks ? "rack+mix" : "rack") : "mix";
         if (uacStream_) {
-            LOGI("processAudioBlock: source=%s numFrames=%d inPeak=%.4f outPeak=%.4f uacXruns=%d vstUnder=%d",
-                 useWav ? "WAV" : "UAC", numFrames, inputPeak, outputPeak,
+            LOGI("processAudioBlock: source=UAC tracks=%s numFrames=%d inPeak=%.4f outPeak=%.4f uacXruns=%d vstUnder=%d",
+                 track, numFrames, inputPeak, outputPeak,
                  uacStream_->getXRunCount(), vstUnderruns_.load());
         } else {
-            LOGI("processAudioBlock: source=%s numFrames=%d inPeak=%.4f outPeak=%.4f",
-                 useWav ? "WAV" : "mic", numFrames, inputPeak, outputPeak);
+            LOGI("processAudioBlock: source=mic tracks=%s numFrames=%d inPeak=%.4f outPeak=%.4f",
+                 track, numFrames, inputPeak, outputPeak);
         }
     }
 }
@@ -588,20 +595,18 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         std::min({inputBuffer_.size(), outputBufferLeft_.size(), outputBufferRight_.size()}));
     const int32_t procFrames = std::min(numFrames, bufCap);
 
-    // Read live input (only when not playing WAV; zero-pad short reads before processing).
-    const bool useWav = wavPlaying_.load() && !wavBuffer_.empty();
-    if (!useWav) {
-        int32_t framesRead = 0;
-        if (inputStream_) {
-            auto result = inputStream_->read(inputBuffer_.data(), procFrames, 0);
-            if (result == oboe::Result::OK) {
-                framesRead = result.value();
-            }
+    // Read live input (zero-pad short reads before processing). Also while it
+    // is muted: that keeps the input stream drained.
+    int32_t framesRead = 0;
+    if (inputStream_) {
+        auto result = inputStream_->read(inputBuffer_.data(), procFrames, 0);
+        if (result == oboe::Result::OK) {
+            framesRead = result.value();
         }
-        if (framesRead < procFrames) {
-            std::memset(inputBuffer_.data() + framesRead, 0,
-                        static_cast<size_t>(procFrames - framesRead) * sizeof(float));
-        }
+    }
+    if (framesRead < procFrames) {
+        std::memset(inputBuffer_.data() + framesRead, 0,
+                    static_cast<size_t>(procFrames - framesRead) * sizeof(float));
     }
 
     processAudioBlock(inputBuffer_.data(),
@@ -643,6 +648,7 @@ void AudioEngine::onErrorBeforeClose(oboe::AudioStream* oboeStream, oboe::Result
 void AudioEngine::onErrorAfterClose(oboe::AudioStream* oboeStream, oboe::Result error) {
     LOGE("onErrorAfterClose tid=%ld stream=%p error=%s", getTid(), static_cast<void*>(oboeStream), oboe::convertToText(error));
     isRunning_ = false;
+    session_.stop();
     // Do NOT reset() the stream here. The underlying AAudio stream is already closed by
     // Oboe/the system (e.g. AudioBoost cancelling boost can trigger this). If we run
     // outputStream_.reset() on this thread, the destructor (~AAudioLoader) runs while
@@ -815,6 +821,11 @@ bool AudioEngine::createAudioStreams(float sampleRate) {
     inputBuffer_.assign(bufferSize, 0.0f);
     outputBufferLeft_.assign(bufferSize, 0.0f);
     outputBufferRight_.assign(bufferSize, 0.0f);
+    directLeft_.assign(bufferSize, 0.0f);
+    directRight_.assign(bufferSize, 0.0f);
+    rackInput_.assign(bufferSize, 0.0f);
+    chainInput_.assign(bufferSize, 0.0f);
+    session_.setSampleRate(sampleRate_);
 
     LOGI("Audio streams created: %d Hz, buffer size: %d frames", 
          static_cast<int>(sampleRate_), bufferSize);

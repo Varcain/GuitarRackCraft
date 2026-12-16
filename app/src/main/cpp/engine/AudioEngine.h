@@ -22,12 +22,14 @@
 
 #include <oboe/Oboe.h>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "plugin/PluginChain.h"
 #include "AudioRecorder.h"
+#include "PlaybackSession.h"
 #include "usb/UacStream.h"
 
 namespace guitarrackcraft {
@@ -161,35 +163,50 @@ public:
      * to prevent the audio thread from processing a partially-built chain.
      */
     void setChainBypass(bool bypass) { chainBypass_.store(bypass); }
-    void setWavBypassChain(bool bypass) { wavBypassChain_.store(bypass); }
 
     /**
      * Get the audio recorder for real-time recording of raw input and processed output.
      */
     AudioRecorder& getRecorder() { return recorder_; }
 
-    // --- WAV real-time playback ---
+    /**
+     * Starts recording what goes into the rack (raw, mono) and what comes out
+     * of it (processed, stereo), before the session's direct tracks are mixed
+     * in: a take of the guitar alone.
+     */
+    bool startRecording(const std::string& rawPath, const std::string& processedPath);
 
     /**
-     * Load a WAV file for playback. Engine must be running (sample rate known).
-     * Converts to mono and resamples to engine rate.
-     * @return true on success
+     * Starts recording the whole output, the session's direct tracks mixed
+     * in, as the processed file (raw is the rack's input): a mix, bounced.
      */
-    bool loadWav(const std::string& path);
+    bool startMixRecording(const std::string& rawPath, const std::string& mixPath);
 
     /**
-     * Unload the current WAV and stop playback.
+     * Timeline position (seconds) the recording in progress starts at:
+     * before 0 when started just before the transport at 0. NaN while the
+     * session's transport has not run during it.
      */
-    void unloadWav();
+    double getTakeStartSec() const;
 
-    void wavPlay();
-    void wavPause();
-    void wavSeekToFrame(size_t frame);
+    /** Input plus output latency, to place a take where it was played. */
+    double getRoundTripLatencyMs() const;
 
-    double getWavDurationSec() const;
-    double getWavPositionSec() const;
-    bool isWavPlaying() const;
-    bool isWavLoaded() const;
+    // --- Playback session (tracks to play along with) ---
+
+    PlaybackSession& getSession() { return session_; }
+
+    /**
+     * Loads a WAV into a session slot, resampled to the engine rate, with a
+     * take's processed WAV (recordedPath, may be empty) for the Recorded tone.
+     * The engine must be running (sample rate known). Returns the rate it
+     * was loaded at, 0 if it wasn't.
+     */
+    float loadSessionTrack(int slot, const std::string& sourcePath, const std::string& recordedPath,
+                          TrackTone tone, float gain, float pan, double offsetSec);
+
+    /** Mutes the live input where it goes into the rack, ramped. */
+    void setLiveMuted(bool muted) { liveGainTarget_.store(muted ? 0.0f : 1.0f); }
 
     // Oboe AudioStreamCallback implementation
     oboe::DataCallbackResult onAudioReady(
@@ -257,12 +274,23 @@ private:
     std::atomic<float> usbOutputGain_{1.0f};
     float usbCurrentGain_{1.0f};
 
-    // WAV playback state (read in callback; written from load/seek/play/pause)
-    std::vector<float> wavBuffer_;
-    std::atomic<size_t> wavPositionFrames_{0};
-    std::atomic<bool> wavPlaying_{false};
-    std::atomic<bool> wavBypassChain_{true};  // true = WAV plays raw (backing track), false = through effects
-    size_t wavLengthFrames_{0};
+    // Playback session
+    PlaybackSession session_;
+    std::vector<float> directLeft_;      // session tracks mixed after the rack
+    std::vector<float> directRight_;
+    std::vector<float> rackInput_;       // session tracks going through the rack
+    std::vector<float> chainInput_;      // live input plus rackInput_
+    std::atomic<float> liveGainTarget_{1.0f};
+    float liveGain_{1.0f};               // audio thread: ramps to liveGainTarget_
+
+    // Where the take being recorded sits on the session timeline
+    static constexpr int64_t kNoTakeStart = std::numeric_limits<int64_t>::min();
+    std::atomic<bool> takeArmed_{false};       // set when recording starts
+    std::atomic<int64_t> takeStartFrame_{kNoTakeStart};
+    std::atomic<bool> recordMix_{false};       // recording the output, not the rack's
+    int64_t takeFramesFed_{0};                 // audio thread
+    bool takeAnchored_{false};                 // audio thread
+    bool takeSettling_{false};                 // audio thread: not fed yet, see processAudioBlock
 
     AudioRecorder recorder_;
 
@@ -270,8 +298,6 @@ private:
     void closeStreams();
     void processAudioBlock(const float* liveInputMono, float* outLeft,
                            float* outRight, int32_t numFrames);
-    void resampleToEngineRate(const std::vector<float>& src, uint32_t srcRate,
-                              std::vector<float>& dst);
 };
 
 } // namespace guitarrackcraft

@@ -36,15 +36,16 @@ import java.nio.ByteOrder
 /**
  * Decodes audio in any format Android's media codecs read (MP3, AAC/M4A,
  * FLAC, Ogg Vorbis, Opus, AMR, WAV of any bit depth...) to the WAV the
- * engine's reader loads: mono, 32-bit integer PCM, at the file's own rate.
- * The engine mixes playback to mono anyway, and resamples it on load.
+ * engine's reader loads: 32-bit integer PCM at the file's own rate, which
+ * the engine resamples on load. Stereo stays stereo, so a backing track
+ * keeps its image; more channels than two are mixed to mono.
  */
 object AudioDecoder {
     private const val TIMEOUT_US = 10_000L
     private const val WAV_HEADER_BYTES = 44
 
     /** The engine's WAV reader refuses more samples than this (kMaxWavSamples). */
-    private const val MAX_FRAMES = 100_000_000L
+    private const val MAX_SAMPLES = 100_000_000L
 
     @Throws(IOException::class)
     fun decodeToWav(context: Context, uri: Uri, out: File) {
@@ -77,6 +78,7 @@ object AudioDecoder {
             decoder.start()
 
             var sampleRate = 0
+            var channels = 0  // of the WAV: 1 or 2
             var frames = 0L
             BufferedOutputStream(FileOutputStream(out)).use { stream ->
                 stream.write(ByteArray(WAV_HEADER_BYTES))  // written at the end
@@ -100,15 +102,18 @@ object AudioDecoder {
                     if (outIndex < 0) continue
                     val outFormat = decoder.getOutputFormat(outIndex)
                     if (sampleRate == 0) sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    if (channels == 0) {
+                        channels = if (outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2) 2 else 1
+                    }
                     val buffer = decoder.getOutputBuffer(outIndex)!!.order(ByteOrder.LITTLE_ENDIAN)
-                    frames += writeMono(buffer, outFormat, stream)
+                    frames += writeFrames(buffer, outFormat, channels, stream)
                     decoder.releaseOutputBuffer(outIndex, false)
-                    if (frames > MAX_FRAMES) throw IOException("too long to load")
+                    if (frames * channels > MAX_SAMPLES) throw IOException("too long to load")
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                 }
             }
             if (frames == 0L) throw IOException("no audio in this file")
-            RandomAccessFile(out, "rw").use { it.write(wavHeader(sampleRate, frames)) }
+            RandomAccessFile(out, "rw").use { it.write(wavHeader(sampleRate, channels, frames)) }
         } finally {
             runCatching { codec?.stop() }
             codec?.release()
@@ -116,8 +121,17 @@ object AudioDecoder {
         }
     }
 
-    /** Mix one output buffer to mono 32-bit samples; returns the frames written. */
-    private fun writeMono(buffer: ByteBuffer, format: MediaFormat, stream: BufferedOutputStream): Int {
+    /**
+     * Writes one output buffer as 32-bit samples in [outChannels] channels:
+     * mono gets every channel mixed, stereo the first two (or the one, twice).
+     * Returns the frames written.
+     */
+    private fun writeFrames(
+        buffer: ByteBuffer,
+        format: MediaFormat,
+        outChannels: Int,
+        stream: BufferedOutputStream
+    ): Int {
         val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
             format.getInteger(MediaFormat.KEY_PCM_ENCODING)
@@ -131,16 +145,22 @@ object AudioDecoder {
             else -> 2
         }
         val frameCount = buffer.remaining() / (bytesPerSample * channels)
-        val mono = ByteBuffer.allocate(frameCount * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val pcm = ByteBuffer.allocate(frameCount * outChannels * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val frame = FloatArray(channels)
         repeat(frameCount) {
-            var sum = 0f
-            repeat(channels) { sum += readSample(buffer, encoding) }
-            val sample = (sum / channels).coerceIn(-1f, 1f)
-            mono.putInt((sample * Int.MAX_VALUE).toInt())
+            for (c in 0 until channels) frame[c] = readSample(buffer, encoding)
+            if (outChannels == 1) {
+                pcm.putInt(toInt32(frame.sum() / channels))
+            } else {
+                pcm.putInt(toInt32(frame[0]))
+                pcm.putInt(toInt32(frame[if (channels > 1) 1 else 0]))
+            }
         }
-        stream.write(mono.array())
+        stream.write(pcm.array())
         return frameCount
     }
+
+    private fun toInt32(sample: Float): Int = (sample.coerceIn(-1f, 1f) * Int.MAX_VALUE).toInt()
 
     private fun readSample(buffer: ByteBuffer, encoding: Int): Float = when (encoding) {
         AudioFormat.ENCODING_PCM_FLOAT -> buffer.float
@@ -155,17 +175,18 @@ object AudioDecoder {
         else -> buffer.short / 32768f
     }
 
-    private fun wavHeader(sampleRate: Int, frames: Long): ByteArray {
-        val dataBytes = (frames * 4).toInt()
+    private fun wavHeader(sampleRate: Int, channels: Int, frames: Long): ByteArray {
+        val blockAlign = 4 * channels
+        val dataBytes = (frames * blockAlign).toInt()
         return ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(36 + dataBytes); put("WAVE".toByteArray())
             put("fmt ".toByteArray()); putInt(16)
-            putShort(1)                // PCM
-            putShort(1)                // mono
+            putShort(1)                       // PCM
+            putShort(channels.toShort())
             putInt(sampleRate)
-            putInt(sampleRate * 4)     // byte rate
-            putShort(4)                // block align
-            putShort(32)               // bits per sample
+            putInt(sampleRate * blockAlign)   // byte rate
+            putShort(blockAlign.toShort())
+            putShort(32)                      // bits per sample
             put("data".toByteArray()); putInt(dataBytes)
         }.array()
     }

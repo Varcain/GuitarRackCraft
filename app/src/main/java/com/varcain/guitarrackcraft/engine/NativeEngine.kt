@@ -443,23 +443,36 @@ class NativeEngine private constructor() {
     external fun nativeIsRecording(): Boolean
     external fun nativeGetRecordingDurationSec(): Double
 
-    // --- WAV real-time playback ---
+    // --- Playback session ---
 
-    external fun nativeLoadWav(path: String): Boolean
-    external fun nativeUnloadWav()
-    external fun nativeWavPlay()
-    external fun nativeWavPause()
-    external fun nativeWavSeek(positionSec: Double)
-    external fun nativeGetWavDurationSec(): Double
-    external fun nativeGetWavPositionSec(): Double
-    external fun nativeIsWavPlaying(): Boolean
-    external fun nativeIsWavLoaded(): Boolean
+    external fun nativeSessionLoadTrack(
+        slot: Int, sourcePath: String, recordedPath: String?,
+        tone: Int, gain: Float, pan: Float, offsetSec: Double
+    ): Float
+    external fun nativeSessionRemoveTrack(slot: Int)
+    external fun nativeSessionSetTone(slot: Int, tone: Int)
+    external fun nativeSessionSetGain(slot: Int, gain: Float)
+    external fun nativeSessionSetPan(slot: Int, pan: Float)
+    external fun nativeSessionSetOffset(slot: Int, offsetSec: Double)
+    external fun nativeSessionTrackDurationSec(slot: Int, recorded: Boolean): Double
+    external fun nativeSessionTrackPeaks(slot: Int, recorded: Boolean, buckets: Int): FloatArray
+    external fun nativeSessionRenderMix(startFrame: Long, out: FloatArray, numFrames: Int)
+    external fun nativeStartMixRecording(rawPath: String, mixPath: String): Boolean
+    external fun nativeSessionPlay()
+    external fun nativeSessionPause()
+    external fun nativeSessionSeek(positionSec: Double)
+    external fun nativeSessionSetLoop(enabled: Boolean, startSec: Double, endSec: Double)
+    external fun nativeSessionIsPlaying(): Boolean
+    external fun nativeSessionPositionSec(): Double
+    external fun nativeSessionLengthSec(): Double
+    external fun nativeSessionSampleRate(): Float
+    external fun nativeSetLiveMuted(muted: Boolean)
+    external fun nativeGetTakeStartSec(): Double
+    external fun nativeGetRoundTripLatencyMs(): Double
     external fun nativeSetChainBypass(bypass: Boolean)
-    external fun nativeSetWavBypassChain(bypass: Boolean)
 
     // Kotlin-friendly wrapper methods
     fun setChainBypass(bypass: Boolean) = nativeSetChainBypass(bypass)
-    fun setWavBypassChain(bypass: Boolean) = nativeSetWavBypassChain(bypass)
 
     fun startEngine(sampleRate: Float = 48000f, inputDeviceId: Int = 0, outputDeviceId: Int = 0, bufferFrames: Int = 0): Boolean {
         return nativeStartEngine(sampleRate, inputDeviceId, outputDeviceId, bufferFrames)
@@ -572,18 +585,6 @@ class NativeEngine private constructor() {
     fun stopRecording() = nativeStopRecording()
     fun isRecording(): Boolean = nativeIsRecording()
     fun getRecordingDurationSec(): Double = nativeGetRecordingDurationSec()
-
-    // WAV playback wrappers
-    fun loadWav(file: File): Boolean = nativeLoadWav(file.absolutePath)
-    fun loadWav(path: String): Boolean = nativeLoadWav(path)
-    fun unloadWav() = nativeUnloadWav()
-    fun wavPlay() = nativeWavPlay()
-    fun wavPause() = nativeWavPause()
-    fun wavSeek(positionSec: Double) = nativeWavSeek(positionSec)
-    fun getWavDurationSec(): Double = nativeGetWavDurationSec()
-    fun getWavPositionSec(): Double = nativeGetWavPositionSec()
-    fun isWavPlaying(): Boolean = nativeIsWavPlaying()
-    fun isWavLoaded(): Boolean = nativeIsWavLoaded()
 
     // State save/restore wrappers
     fun saveChainState(): String? = nativeSaveChainState()

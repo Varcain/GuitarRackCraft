@@ -166,6 +166,7 @@ add_library(utils STATIC
 add_library(audio_engine STATIC
     engine/AudioEngine.cpp
     engine/AudioRecorder.cpp
+    engine/PlaybackSession.cpp
     engine/OfflineProcessor.cpp
     usb/UacDescriptor.cpp
     usb/UacStream.cpp

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
@@ -119,6 +120,9 @@ import com.varcain.guitarrackcraft.engine.RackManager
 import com.varcain.guitarrackcraft.engine.X11Bridge
 import com.varcain.guitarrackcraft.engine.PluginInfo
 import com.varcain.guitarrackcraft.engine.UiType
+import com.varcain.guitarrackcraft.ui.playback.MiniPlayer
+import com.varcain.guitarrackcraft.ui.playback.PlaybackSheet
+import com.varcain.guitarrackcraft.ui.playback.rememberPlaybackSnackbars
 import com.varcain.guitarrackcraft.ui.modgui.InlineModguiView
 import com.varcain.guitarrackcraft.ui.x11.PluginX11UiView
 import com.varcain.guitarrackcraft.ui.x11.X11DisplayManager
@@ -352,18 +356,10 @@ fun RackScreen(
     val presetMessage by viewModel.presetMessage.collectAsState()
     val blockingOperation by viewModel.blockingOperation.collectAsState()
 
-    val wavLoaded by viewModel.wavLoaded.collectAsState()
-    val wavDurationSec by viewModel.wavDurationSec.collectAsState()
-    val wavPositionSec by viewModel.wavPositionSec.collectAsState()
-    val isWavPlaying by viewModel.isWavPlaying.collectAsState()
-    val loadedFileName by viewModel.loadedFileName.collectAsState()
-    val wavRepeat by viewModel.wavRepeat.collectAsState()
-    val wavProcessEffects by viewModel.wavProcessEffects.collectAsState()
-
     val isRecording by viewModel.isRecording.collectAsState()
     val recordingDurationSec by viewModel.recordingDurationSec.collectAsState()
 
-    var showWavDialog by rememberSaveable { mutableStateOf(false) }
+    var showPlayback by rememberSaveable { mutableStateOf(false) }
 
     // Fullscreen state
     var fullscreenPluginIndex by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -391,37 +387,9 @@ fun RackScreen(
     BackHandler(enabled = blockingOperation != null) { }
 
     val scope = rememberCoroutineScope()
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        uri?.let { selectedUri ->
-            scope.launch {
-                val fileName = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.query(selectedUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                    }.getOrNull()
-                } ?: selectedUri.lastPathSegment ?: "audio"
-                viewModel.loadAudio(selectedUri, fileName)
-            }
-        }
-    }
-
-    // Poll WAV position and handle repeat
-    LaunchedEffect(wavLoaded) {
-        while (wavLoaded) {
-            viewModel.updateWavPosition()
-            delay(200)
-        }
-    }
-    LaunchedEffect(isWavPlaying, wavRepeat, wavPositionSec, wavDurationSec) {
-        if (!isWavPlaying && wavRepeat && wavLoaded && wavDurationSec > 0 && wavPositionSec >= wavDurationSec - 0.3) {
-            viewModel.wavRestart()
-        }
-    }
-
     var showPresetSheet by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val playbackSnackbars = rememberPlaybackSnackbars(viewModel.playback, snackbarHostState)
 
     LaunchedEffect(presetMessage) {
         presetMessage?.let {
@@ -689,26 +657,10 @@ fun RackScreen(
             bottomBar = {
             if (isFullscreenActive) return@Scaffold
             Column {
-                if (wavLoaded) {
-                    WavPlaybackBar(
-                        fileName = loadedFileName,
-                        positionSec = wavPositionSec,
-                        durationSec = wavDurationSec,
-                        isPlaying = isWavPlaying,
-                        repeat = wavRepeat,
-                        onPlayPause = {
-                            if (isWavPlaying) viewModel.wavPause() else viewModel.wavPlay()
-                        },
-                        onRestart = { viewModel.wavRestart() },
-                        onStop = {
-                            viewModel.wavPause()
-                            viewModel.wavSeek(0.0)
-                        },
-                        onToggleRepeat = { viewModel.wavToggleRepeat() },
-                        onSeek = { viewModel.wavSeek(it) },
-                        onClose = { viewModel.unloadWav() }
-                    )
-                }
+                MiniPlayer(
+                    controller = viewModel.playback,
+                    onOpen = { showPlayback = true },
+                )
                 RackBottomBar(
                     isEngineRunning = isEngineRunning,
                     onToggleEngine = {
@@ -722,7 +674,7 @@ fun RackScreen(
                     isRecording = isRecording,
                     recordingDurationSec = recordingDurationSec,
                     onToggleRecording = { viewModel.toggleRecording(context) },
-                    onOpenWav = { showWavDialog = true }
+                    onOpenPlayback = { showPlayback = true }
                 )
             }
             }
@@ -736,39 +688,15 @@ fun RackScreen(
         )
     }
 
-    // WAV load dialog
-    var showRecordingPicker by remember { mutableStateOf(false) }
-    if (showWavDialog) {
-        WavLoadDialog(
-            isEngineRunning = isEngineRunning,
-            wavLoaded = wavLoaded,
-            fileName = loadedFileName,
-            positionSec = wavPositionSec,
-            durationSec = wavDurationSec,
-            isPlaying = isWavPlaying,
-            repeat = wavRepeat,
-            // Ogg files are often typed application/ogg
-            onLoadAudio = { audioPickerLauncher.launch(arrayOf("audio/*", "application/ogg")) },
-            onLoadRecordings = { showRecordingPicker = true },
-            onPlayPause = { if (isWavPlaying) viewModel.wavPause() else viewModel.wavPlay() },
-            onRestart = { viewModel.wavRestart() },
-            onStop = { viewModel.wavPause(); viewModel.wavSeek(0.0) },
-            onToggleRepeat = { viewModel.wavToggleRepeat() },
-            onSeek = { viewModel.wavSeek(it) },
-            onClose = { viewModel.unloadWav() },
-            processEffects = wavProcessEffects,
-            onToggleProcessEffects = { viewModel.wavToggleProcessEffects() },
-            onDismiss = { showWavDialog = false }
-        )
-    }
-    if (showRecordingPicker) {
-        RecordingPickerDialog(
-            onPickRecording = { path, isRaw ->
-                viewModel.setWavProcessEffects(isRaw)
-                viewModel.loadWav(path, java.io.File(path).name)
-                showRecordingPicker = false
+    if (showPlayback) {
+        PlaybackSheet(
+            viewModel = viewModel,
+            snackbars = playbackSnackbars,
+            onOpenRecordings = {
+                showPlayback = false
+                onNavigateToRecordings()
             },
-            onDismiss = { showRecordingPicker = false }
+            onDismiss = { showPlayback = false },
         )
     }
         // Drag-reorder state — use scrollable Column so all plugin cards stay in composition (no re-render when scrolling)
@@ -3082,7 +3010,7 @@ private fun RackBottomBar(
     isRecording: Boolean,
     recordingDurationSec: Double,
     onToggleRecording: () -> Unit,
-    onOpenWav: () -> Unit
+    onOpenPlayback: () -> Unit
 ) {
     Surface(tonalElevation = 3.dp) {
         Row(
@@ -3113,7 +3041,7 @@ private fun RackBottomBar(
             BottomBarButton(
                 icon = Icons.Default.MusicNote,
                 label = "Playback",
-                onClick = onOpenWav
+                onClick = onOpenPlayback
             )
             BottomBarButton(
                 icon = if (isEngineRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
@@ -3155,298 +3083,6 @@ private fun BottomBarButton(
             color = tint
         )
     }
-}
-
-@Composable
-private fun WavLoadDialog(
-    isEngineRunning: Boolean,
-    wavLoaded: Boolean,
-    fileName: String?,
-    positionSec: Double,
-    durationSec: Double,
-    isPlaying: Boolean,
-    repeat: Boolean,
-    onLoadAudio: () -> Unit,
-    onLoadRecordings: () -> Unit,
-    onPlayPause: () -> Unit,
-    onRestart: () -> Unit,
-    onStop: () -> Unit,
-    onToggleRepeat: () -> Unit,
-    onSeek: (Double) -> Unit,
-    onClose: () -> Unit,
-    processEffects: Boolean,
-    onToggleProcessEffects: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Playback") },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onLoadAudio,
-                        enabled = isEngineRunning,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Load audio", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onLoadRecordings,
-                        enabled = isEngineRunning,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Recordings", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable(onClick = onToggleProcessEffects)
-                        .padding(vertical = 4.dp)
-                ) {
-                    Checkbox(
-                        checked = processEffects,
-                        onCheckedChange = { onToggleProcessEffects() }
-                    )
-                    Text(
-                        text = "Process through effects",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-
-                if (wavLoaded) {
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // File name
-                    fileName?.let { name ->
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
-                    // Seek slider
-                    if (durationSec > 0) {
-                        Slider(
-                            value = positionSec.toFloat().coerceIn(0f, durationSec.toFloat()),
-                            onValueChange = { onSeek(it.toDouble()) },
-                            valueRange = 0f..durationSec.toFloat(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = formatWavTime(positionSec),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = formatWavTime(durationSec),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    // Playback controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = onToggleRepeat, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Default.Repeat,
-                                contentDescription = if (repeat) "Repeat on" else "Repeat off",
-                                tint = if (repeat) MaterialTheme.colorScheme.primary
-                                       else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(16.dp))
-                        IconButton(onClick = onRestart, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Default.SkipPrevious,
-                                contentDescription = "Restart",
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        IconButton(onClick = onPlayPause, modifier = Modifier.size(44.dp)) {
-                            Icon(
-                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Default.StopCircle,
-                                contentDescription = "Stop",
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    // Unload button
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Unload")
-                    }
-                } else if (!isEngineRunning) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Start the engine to load a WAV file",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
-}
-
-@Composable
-private fun WavPlaybackBar(
-    fileName: String?,
-    positionSec: Double,
-    durationSec: Double,
-    isPlaying: Boolean,
-    repeat: Boolean,
-    onPlayPause: () -> Unit,
-    onRestart: () -> Unit,
-    onStop: () -> Unit,
-    onToggleRepeat: () -> Unit,
-    onSeek: (Double) -> Unit,
-    onClose: () -> Unit
-) {
-    Surface(tonalElevation = 1.dp) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            // File name + close
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.MusicNote,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = fileName ?: "WAV",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
-                }
-            }
-
-            // Progress slider
-            if (durationSec > 0) {
-                Slider(
-                    value = positionSec.toFloat().coerceIn(0f, durationSec.toFloat()),
-                    onValueChange = { onSeek(it.toDouble()) },
-                    valueRange = 0f..durationSec.toFloat(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = formatWavTime(positionSec),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatWavTime(durationSec),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Playback controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onToggleRepeat, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Default.Repeat,
-                        contentDescription = if (repeat) "Repeat on" else "Repeat off",
-                        tint = if (repeat) MaterialTheme.colorScheme.primary
-                               else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                IconButton(onClick = onRestart, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Default.SkipPrevious,
-                        contentDescription = "Restart",
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                IconButton(onClick = onPlayPause, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Default.StopCircle,
-                        contentDescription = "Stop",
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun formatWavTime(sec: Double): String {
-    val totalSec = sec.coerceAtLeast(0.0).toInt()
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return "%d:%02d".format(m, s)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -3636,72 +3272,6 @@ private fun PresetSaveDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-private fun RecordingPickerDialog(
-    onPickRecording: (path: String, isRaw: Boolean) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val recordings = remember { RecordingManager.listRecordings(context) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Select Recording") },
-        text = {
-            if (recordings.isEmpty()) {
-                Text(
-                    "No recordings available.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.heightIn(max = 400.dp)
-                ) {
-                    items(recordings, key = { it.timestamp }) { entry ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = entry.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = formatWavTime(entry.durationSec),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { onPickRecording(entry.rawFile.absolutePath, true) },
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Raw", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onPickRecording(entry.processedFile.absolutePath, false) },
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Processed", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }

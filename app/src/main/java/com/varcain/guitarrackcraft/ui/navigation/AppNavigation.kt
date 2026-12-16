@@ -163,12 +163,9 @@ fun AppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onPlayRecording = { path ->
                         navController.popBackStack()
-                        val fileName = java.io.File(path).name
-                        // Raw recordings should be processed through effects;
-                        // processed recordings already have effects baked in.
-                        val isRaw = fileName.startsWith("Raw_")
-                        rackViewModel.setWavProcessEffects(isRaw)
-                        rackViewModel.loadWav(path, fileName)
+                        // Added as a track: a raw take plays through the rack,
+                        // a processed one as recorded
+                        rackViewModel.playback.addRecordingFile(path)
                     },
                     onLoadRecordingPreset = { json ->
                         rackViewModel.loadRecordingPreset(json)

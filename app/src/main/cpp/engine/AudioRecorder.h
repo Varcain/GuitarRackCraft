@@ -42,7 +42,7 @@ public:
 
     bool startRecording(const std::string& rawPath, const std::string& processedPath, float sampleRate);
     void stopRecording();
-    bool isRecording() const { return recording_.load(std::memory_order_relaxed); }
+    bool isRecording() const { return recording_.load(std::memory_order_acquire); }
     double getDurationSec() const;
 
     /**
