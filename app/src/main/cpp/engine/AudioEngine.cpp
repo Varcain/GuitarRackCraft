@@ -75,6 +75,8 @@ bool AudioEngine::start(float sampleRate, int32_t inputDeviceId,
     // so convolver plugins configure their partition size correctly
     LOGI("Using callback frame count: %u (power-of-2)", callbackFrameCount_);
     vstSampleFrames_ = 0;
+    streamXRunBase_.store(0);
+    vstUnderrunBase_.store(chain_.getUnderrunCount());
     debugLogFrames_ = 0;
     chain_.setSampleRate(sampleRate_, callbackFrameCount_);
     chain_.activate();
@@ -154,6 +156,8 @@ bool AudioEngine::startUsb(int usbFd, const uint8_t* rawDescriptors, size_t desc
     chainInput_.assign(callbackFrameCount_, 0.0f);
     session_.setSampleRate(sampleRate_);
     vstSampleFrames_ = 0;
+    streamXRunBase_.store(0);
+    vstUnderrunBase_.store(chain_.getUnderrunCount());
     debugLogFrames_ = 0;
 
     uacStream_ = std::move(stream);
@@ -275,20 +279,35 @@ float AudioEngine::getCpuLoad() const {
     return std::max(cpuLoad_.load(), vstCpuLoad_.load());
 }
 
-int32_t AudioEngine::getXRunCount() const {
+int32_t AudioEngine::streamXRuns() const {
     if (uacStream_) {
-        return uacStream_->getXRunCount() + vstUnderruns_.load();
+        return uacStream_->getXRunCount();
     }
-    int32_t oboeXruns = 0;
     if (outputStream_) {
         auto result = outputStream_->getXRunCount();
-        oboeXruns = result ? result.value() : 0;
+        return result ? result.value() : 0;
     }
+    return 0;
+}
+
+int32_t AudioEngine::getXRunCount() const {
     /* Oboe-side xruns only happen when the audio thread itself misses a
      * deadline. VST plugins under wine zero-fill on their own (the audio
      * thread sees full buffers, just silent) — so Oboe never knows. Add
-     * the per-plugin underrun counter so the UI's "xruns" reflects both. */
-    return oboeXruns + vstUnderruns_.load();
+     * the chain's underrun count so the UI's "xruns" reflects both.
+     * A stream counter below its base has started over: a new stream.
+     * The chain's count only grows; its base is read first so a reset in
+     * between can't make it negative. */
+    const int32_t streamBase = streamXRunBase_.load();
+    const int32_t stream = streamXRuns();
+    const int32_t vstBase = vstUnderrunBase_.load();
+    const int32_t vst = chain_.getUnderrunCount();
+    return (stream >= streamBase ? stream - streamBase : stream) + (vst - vstBase);
+}
+
+void AudioEngine::resetXRunCount() {
+    streamXRunBase_.store(streamXRuns());
+    vstUnderrunBase_.store(chain_.getUnderrunCount());
 }
 
 bool AudioEngine::isInputClipping() const {
@@ -448,7 +467,7 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
         float load = static_cast<float>(processMs / bufferDurationMs);
         if (load > 1.0f) load = 1.0f;
 
-        /* Sample subprocess (wine VST) CPU + xruns every ~1s of audio frames
+        /* Sample subprocess (wine VST) CPU every ~1s of audio frames
          * (independent of block size). */
         vstSampleFrames_ += static_cast<uint32_t>(numFrames);
         uint32_t sampleInterval = sampleRate_ > 0.0f ? static_cast<uint32_t>(sampleRate_) : 48000u;
@@ -458,12 +477,10 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
             clock_gettime(CLOCK_MONOTONIC, &ts);
             uint64_t nowNs = (uint64_t)ts.tv_sec * 1'000'000'000ULL + ts.tv_nsec;
             uint64_t totalDeltaJiffies = 0;
-            int32_t totalUnderruns = 0;
             const size_t n = chain_.getSize();
             for (size_t i = 0; i < n; ++i) {
                 guitarrackcraft::IPlugin* p = chain_.getPlugin((int)i);
                 if (!p) continue;
-                totalUnderruns += p->getUnderrunCount();
                 int pid = p->getSubprocessPid();
                 if (pid <= 0) continue;
                 char path[64];
@@ -501,7 +518,6 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
                 vstCpuLoad_.store((float)frac);
             }
             vstLastSampleNs_ = nowNs;
-            vstUnderruns_.store(totalUnderruns);
         }
         cpuLoad_.store(load);
     }
@@ -552,7 +568,7 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
         if (uacStream_) {
             LOGI("processAudioBlock: source=UAC tracks=%s numFrames=%d inPeak=%.4f outPeak=%.4f uacXruns=%d vstUnder=%d",
                  track, numFrames, inputPeak, outputPeak,
-                 uacStream_->getXRunCount(), vstUnderruns_.load());
+                 uacStream_->getXRunCount(), chain_.getUnderrunCount());
         } else {
             LOGI("processAudioBlock: source=mic tracks=%s numFrames=%d inPeak=%.4f outPeak=%.4f",
                  track, numFrames, inputPeak, outputPeak);

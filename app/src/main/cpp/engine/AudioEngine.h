@@ -139,9 +139,13 @@ public:
     float getCpuLoad() const;
 
     /**
-     * Get cumulative audio xrun (underrun/overrun) count from the output stream.
+     * Get the audio xrun (underrun/overrun) count from the output stream,
+     * plus the Wine VST underruns, since start or the last resetXRunCount().
      */
     int32_t getXRunCount() const;
+
+    /** Counts xruns from zero again (call when user taps to reset). */
+    void resetXRunCount();
 
     /**
      * True if input has clipped (peak >= 0.99).
@@ -248,14 +252,18 @@ private:
     float inputPeakHold_{0.0f};
     float outputPeakHold_{0.0f};
 
-    // Aggregated subprocess (wine VST) load + xruns. Sampled periodically
-    // from the audio callback (every ~1s) so the UI's getCpuLoad / xrun
-    // metrics include VSTs that run out-of-process. Without this, a Helix
-    // Native that's saturating the wine subprocess shows 1% CPU and 0
-    // xruns because the audio thread itself is idle — the wine subprocess
-    // is the bottleneck and it isn't measured here.
+    // Aggregated subprocess (wine VST) load. Sampled periodically from the
+    // audio callback (every ~1s) so the UI's getCpuLoad includes VSTs that
+    // run out-of-process. Without this, a Helix Native that's saturating the
+    // wine subprocess shows 1% CPU because the audio thread itself is idle —
+    // the wine subprocess is the bottleneck and it isn't measured here. Its
+    // xruns come from the chain's underrun count.
     std::atomic<float>   vstCpuLoad_{0.0f};
-    std::atomic<int32_t> vstUnderruns_{0};
+    // Counts at start or the last resetXRunCount(): the stream's and the
+    // chain's counters can't be reset, so they are counted from these
+    std::atomic<int32_t> streamXRunBase_{0};
+    std::atomic<int32_t> vstUnderrunBase_{0};
+    int32_t streamXRuns() const;
     /** Per-plugin last-sampled jiffies counter, keyed by subprocess pid.
      *  Lives in audio-callback context — only touched at periodic-sample
      *  cadence (not every callback). */

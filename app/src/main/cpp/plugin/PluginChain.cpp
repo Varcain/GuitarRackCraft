@@ -250,7 +250,10 @@ void PluginChain::process(const float* const* inputs, float* const* outputs, uin
 
         // Process
         const float* const inputPtrs[2] = {currentInputs[0], currentInputs[1]};
+        const int32_t underruns = plugin->getUnderrunCount();
         plugin->process(inputPtrs, currentOutputs, numFrames);
+        const int32_t newUnderruns = plugin->getUnderrunCount() - underruns;
+        if (newUnderruns > 0) underruns_.fetch_add(newUnderruns, std::memory_order_relaxed);
 
         // Next plugin's input is this plugin's output
         if (i < plugins_.size() - 1) {

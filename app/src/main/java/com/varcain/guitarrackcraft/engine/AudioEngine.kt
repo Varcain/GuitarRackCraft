@@ -42,6 +42,7 @@ object AudioEngine {
     fun getOutputLevel(): Float = native.getOutputLevel()
     fun getCpuLoad(): Float = native.getCpuLoad()
     fun getXRunCount(): Int = native.getXRunCount()
+    fun resetXRunCount() = native.resetXRunCount()
     fun isInputClipping(): Boolean = native.isInputClipping()
     fun isOutputClipping(): Boolean = native.isOutputClipping()
     fun resetClipping() = native.resetClipping()

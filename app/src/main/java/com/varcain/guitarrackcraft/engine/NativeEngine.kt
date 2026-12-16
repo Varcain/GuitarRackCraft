@@ -187,9 +187,14 @@ class NativeEngine private constructor() {
     external fun nativeGetCpuLoad(): Float
 
     /**
-     * Get cumulative audio xrun (underrun/overrun) count.
+     * Get audio xrun (underrun/overrun) count since start or the last reset.
      */
     external fun nativeGetXRunCount(): Int
+
+    /**
+     * Count xruns from zero again.
+     */
+    external fun nativeResetXRunCount()
 
     /**
      * True if input has clipped.
@@ -523,6 +528,7 @@ class NativeEngine private constructor() {
     fun getOutputLevel(): Float = nativeGetOutputLevel()
     fun getCpuLoad(): Float = nativeGetCpuLoad()
     fun getXRunCount(): Int = nativeGetXRunCount()
+    fun resetXRunCount() = nativeResetXRunCount()
     fun isInputClipping(): Boolean = nativeIsInputClipping()
     fun isOutputClipping(): Boolean = nativeIsOutputClipping()
     fun resetClipping() = nativeResetClipping()

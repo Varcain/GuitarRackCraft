@@ -562,6 +562,13 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeResetClipping(JNIEnv*
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeResetXRunCount(JNIEnv* env, jobject thiz) {
+    if (g_ctx->audioEngine) {
+        g_ctx->audioEngine->resetXRunCount();
+    }
+}
+
 // Helper function to create PortInfo object (uses cached JNI refs)
 jobject createPortInfoObject(JNIEnv* env, const PortInfo& port) {
     if (!ensureJniCache(env)) return nullptr;

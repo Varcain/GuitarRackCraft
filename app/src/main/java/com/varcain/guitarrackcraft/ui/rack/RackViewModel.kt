@@ -197,6 +197,8 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshSessionState(running: Boolean) {
         _isEngineRunning.value = running
+        // A started engine counts from zero
+        _xRunCount.value = 0
         if (running) {
             _streamInfo.value = AudioEngine.getStreamInfo()
             _sampleRate.value = AudioEngine.getSampleRate()
@@ -354,6 +356,11 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         AudioEngine.resetClipping()
         _inputClipping.value = false
         _outputClipping.value = false
+    }
+
+    fun resetXRunCount() {
+        AudioEngine.resetXRunCount()
+        _xRunCount.value = 0
     }
 
     fun stopEngine(releaseUsb: Boolean = true) {

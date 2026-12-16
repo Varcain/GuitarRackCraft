@@ -22,6 +22,7 @@ package com.varcain.guitarrackcraft.ui.rack
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -93,7 +94,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.InlineTextContent
@@ -405,11 +411,9 @@ fun RackScreen(
             topBar = {
             if (isFullscreenActive) return@Scaffold
             val statusText = if (isEngineRunning) {
-                var s = "Running · %.1f ms · CPU %.0f%%".format(latencyMs, cpuLoad * 100f)
-                if (xRunCount > 0) s += " · XRuns $xRunCount"
-                if (inputClipping || outputClipping) s += " · Clip!"
-                s
+                "Running · %.1f ms · CPU %.0f%%".format(latencyMs, cpuLoad * 100f)
             } else "Stopped"
+            val clipping = inputClipping || outputClipping
             val statusColor = if (inputClipping || outputClipping)
                 MaterialTheme.colorScheme.error
             else
@@ -489,22 +493,26 @@ fun RackScreen(
                         Spacer(modifier = Modifier.height(cutoutTop))
                     }
 
-                    // Status row
+                    // Status row: as tall as its tallest item, so the status
+                    // line can take its whole height for taps
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
+                        StatusLine(
+                            status = statusText,
+                            xRunCount = if (isEngineRunning) xRunCount else 0,
+                            clipping = clipping,
+                            showClip = isEngineRunning && clipping,
                             color = statusColor,
+                            onResetXRuns = { viewModel.resetXRunCount() },
+                            onResetClipping = { viewModel.resetClipping() },
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable(enabled = inputClipping || outputClipping) {
-                                    viewModel.resetClipping()
-                                }
+                                .fillMaxHeight()
                         )
                         // Quick buffer size selector
                         val bufferLabel = AudioSettingsManager.BUFFER_SIZE_OPTIONS
@@ -1165,6 +1173,95 @@ private fun ResizeHandle(
             }
         }
     }
+}
+
+private const val STATUS_TAP = "tap"
+
+/**
+ * The rack's status, wrapping when it doesn't fit. Tapping "XRuns N" counts
+ * xruns from zero again; tapping "Clip!", or anywhere else while clipping,
+ * resets clipping. Taps above or below the text go to its nearest line.
+ */
+@Composable
+private fun StatusLine(
+    status: String,
+    xRunCount: Int,
+    clipping: Boolean,
+    showClip: Boolean,
+    color: Color,
+    onResetXRuns: () -> Unit,
+    onResetClipping: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val text = buildAnnotatedString {
+        append(status)
+        if (xRunCount > 0) {
+            pushStringAnnotation(STATUS_TAP, "xruns")
+            append(" ·\u00A0XRuns\u00A0$xRunCount")
+            pop()
+        }
+        if (showClip) {
+            pushStringAnnotation(STATUS_TAP, "clip")
+            append(" ·\u00A0Clip!")
+            pop()
+        }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val onTap by rememberUpdatedState<(Offset) -> Unit> { position ->
+        when (layout?.annotationAt(position)) {
+            "xruns" -> onResetXRuns()
+            "clip" -> onResetClipping()
+            else -> if (clipping) onResetClipping()
+        }
+    }
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { position ->
+                    // The text is centred in the box
+                    val top = (size.height - (layout?.size?.height ?: 0)) / 2f
+                    onTap(position.copy(y = position.y - top))
+                }
+            }
+            .semantics(mergeDescendants = true) {
+                // A double-tap does what a tap on the line would
+                if (clipping) {
+                    onClick("Reset clipping") { onResetClipping(); true }
+                } else if (xRunCount > 0) {
+                    onClick("Reset xruns") { onResetXRuns(); true }
+                }
+                customActions = buildList {
+                    if (xRunCount > 0) {
+                        add(CustomAccessibilityAction("Reset xruns") { onResetXRuns(); true })
+                    }
+                    if (clipping) {
+                        add(CustomAccessibilityAction("Reset clipping") { onResetClipping(); true })
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        // As wide as the box, so its layout's x matches the box's in RTL too
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
+            onTextLayout = { layout = it },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/** The [STATUS_TAP] annotation of the character at [position], from the line nearest to it. */
+private fun TextLayoutResult.annotationAt(position: Offset): String? {
+    val line = getLineForVerticalPosition(position.y.coerceIn(0f, size.height.toFloat()))
+    for (i in getLineStart(line) until getLineEnd(line)) {
+        val box = getBoundingBox(i)
+        if (position.x >= box.left && position.x < box.right) {
+            return layoutInput.text.getStringAnnotations(STATUS_TAP, i, i + 1).firstOrNull()?.item
+        }
+    }
+    return null
 }
 
 @Composable
