@@ -122,6 +122,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.varcain.guitarrackcraft.engine.AudioSettingsManager
+import com.varcain.guitarrackcraft.engine.CardUi
 import com.varcain.guitarrackcraft.engine.RackManager
 import com.varcain.guitarrackcraft.engine.X11Bridge
 import com.varcain.guitarrackcraft.engine.PluginInfo
@@ -365,7 +366,9 @@ fun RackScreen(
     val isRecording by viewModel.isRecording.collectAsState()
     val recordingDurationSec by viewModel.recordingDurationSec.collectAsState()
 
-    var showPlayback by rememberSaveable { mutableStateOf(false) }
+    // Open as it was when the app was left
+    var showPlayback by rememberSaveable { mutableStateOf(viewModel.playbackOpen) }
+    LaunchedEffect(showPlayback) { viewModel.playbackOpen = showPlayback }
 
     // Fullscreen state
     var fullscreenPluginIndex by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -1343,7 +1346,11 @@ fun PluginCard(
     onNavigateToTone3000: (String?, String?, String?, Int, String?) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier.fillMaxWidth()
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    // Shown as it was before the app was left, or before it left composition:
+    // kept by the view model, for this instance
+    var expanded by remember(plugin.instanceId) {
+        mutableStateOf(viewModel.cardUi(plugin.instanceId)?.expanded ?: true)
+    }
     val pluginInfo = remember(pluginIndex) { RackManager.getRackPluginInfo(pluginIndex) }
 
     Card(
@@ -1364,15 +1371,28 @@ fun PluginCard(
                         add(UiType.SLIDERS)
                     }
                 }
-                var currentUiMode by rememberSaveable(pluginInfo.fullId) {
-                    mutableStateOf(viewModel.getPreferredUiTypeForPlugin(pluginInfo))
+                var currentUiMode by remember(plugin.instanceId, pluginInfo.fullId) {
+                    mutableStateOf(
+                        viewModel.cardUi(plugin.instanceId)?.uiMode?.takeIf { it in availableUiTypes }
+                            ?: viewModel.getPreferredUiTypeForPlugin(pluginInfo)
+                    )
                 }
                 LaunchedEffect(pluginIndex, pluginInfo, currentUiMode) {
                     Log.i("GuitarRackCraft.UI", "Plugin[$pluginIndex] ${pluginInfo.name}: chosen UI mode=$currentUiMode (preferred=${pluginInfo.preferredUiType}, available=${pluginInfo.guiTypes})")
                 }
 
-                var x11UserScale by rememberSaveable { mutableStateOf(Float.NaN) }
-                var modguiUserScale by rememberSaveable { mutableStateOf(Float.NaN) }
+                var x11UserScale by remember(plugin.instanceId) {
+                    mutableStateOf(viewModel.cardUi(plugin.instanceId)?.x11Scale ?: Float.NaN)
+                }
+                var modguiUserScale by remember(plugin.instanceId) {
+                    mutableStateOf(viewModel.cardUi(plugin.instanceId)?.modguiScale ?: Float.NaN)
+                }
+                LaunchedEffect(plugin.instanceId, expanded, currentUiMode, x11UserScale, modguiUserScale) {
+                    viewModel.setCardUi(
+                        plugin.instanceId,
+                        CardUi(expanded, currentUiMode, x11UserScale, modguiUserScale)
+                    )
+                }
 
                 // Hoisted dimension state — used by fullscreen button for orientation decision
                 var x11PluginNaturalW by remember { mutableStateOf(0) }

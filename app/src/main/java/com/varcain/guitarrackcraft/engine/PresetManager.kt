@@ -27,6 +27,15 @@ import org.json.JSONObject
 import java.io.File
 
 /**
+ * How a preset loaded: [missing] the effects that couldn't be added (the
+ * others are in the rack with their settings).
+ */
+data class PresetLoad(val missing: List<String>) {
+    /** What didn't load, to tell; null if it all did. */
+    val problem: String? get() = if (missing.isEmpty()) null else "missing: ${missing.joinToString()}"
+}
+
+/**
  * Manages preset save/load using JSON files stored in filesDir/presets/.
  * Each preset captures the full chain state (all plugins' control ports + state properties).
  */
@@ -35,6 +44,10 @@ class PresetManager(private val engine: NativeEngine) {
     companion object {
         private const val TAG = "PresetManager"
         private const val PRESETS_DIR = "presets"
+
+        /** The file a preset of this name is saved in. */
+        fun presetFile(context: Context, name: String): File =
+            File(File(context.filesDir, PRESETS_DIR).apply { mkdirs() }, "$name.json")
     }
 
     private fun presetsDir(context: Context): File {
@@ -77,28 +90,29 @@ class PresetManager(private val engine: NativeEngine) {
 
     /**
      * Load a preset by name: reads the file and delegates to [loadPresetFromJson].
-     * @return true if all plugins restored successfully.
+     * @return how it loaded, or null if it couldn't be read.
      */
-    fun loadPreset(context: Context, name: String): Boolean {
+    fun loadPreset(context: Context, name: String): PresetLoad? {
         val file = File(presetsDir(context), "$name.json")
         if (!file.exists()) {
             Log.e(TAG, "loadPreset: file not found: ${file.absolutePath}")
-            return false
+            return null
         }
         return loadPresetFromJson(file.readText())
     }
 
     /**
      * Load a preset from a raw JSON string: clears the current rack, adds plugins by URI,
-     * then restores their control port values and state properties.
-     * @return true if all plugins restored successfully.
+     * then restores their control port values and state properties. Plugins that can't
+     * be added are skipped; the others still get their settings.
+     * @return how it loaded, or null if the JSON holds no plugins (the rack is left as it is).
      */
-    fun loadPresetFromJson(json: String): Boolean {
+    fun loadPresetFromJson(json: String): PresetLoad? {
         val root = JSONObject(json)
         val plugins = root.optJSONArray("plugins")
         if (plugins == null) {
             Log.e(TAG, "loadPresetFromJson: no plugins array in preset")
-            return false
+            return null
         }
 
         // Clear current rack (remove in reverse order to keep indices valid)
@@ -113,34 +127,45 @@ class PresetManager(private val engine: NativeEngine) {
         //   VST3 → "VST3:<uuid>"
         // Legacy presets (pre-2026-05-26) wrote only "uri" without a "format"
         // field — back then only LV2 was supported, so default to "LV2".
+        // Rack position of each plugin added, with its JSON entry
+        val added = mutableListOf<Pair<Int, JSONObject>>()
+        val missing = mutableListOf<String>()
         for (i in 0 until plugins.length()) {
             val pluginObj = plugins.getJSONObject(i)
             val uri = pluginObj.optString("uri", "")
             val format = pluginObj.optString("format", "").ifEmpty { "LV2" }
             if (uri.isEmpty()) {
                 Log.e(TAG, "loadPresetFromJson: plugin[$i] has no URI")
-                return false
+                missing += "effect ${i + 1}"
+                continue
             }
             val fullId = "$format:$uri"
             val pos = engine.addPluginToRack(fullId, -1)
             if (pos < 0) {
                 Log.e(TAG, "loadPresetFromJson: failed to add plugin '$fullId'")
-                return false
+                missing += pluginName(fullId, uri)
+                continue
+            }
+            added += pos to pluginObj
+        }
+
+        // Restore parameters for each plugin added. A plugin's state reported as not
+        // restored is only logged: some report it every time, the rest still applies.
+        for ((pos, pluginObj) in added) {
+            if (!restorePluginFromJson(pos, pluginObj)) {
+                Log.w(TAG, "loadPresetFromJson: plugin at $pos reported its state not restored")
             }
         }
 
-        // Restore parameters for each plugin
-        var allOk = true
-        for (i in 0 until plugins.length()) {
-            val pluginObj = plugins.getJSONObject(i)
-            if (!restorePluginFromJson(i, pluginObj)) {
-                allOk = false
-            }
-        }
-
-        Log.i(TAG, "loadPresetFromJson: restored, allOk=$allOk")
-        return allOk
+        Log.i(TAG, "loadPresetFromJson: restored, missing=$missing")
+        return PresetLoad(missing)
     }
+
+    /** A plugin's name if the engine knows it, else the end of its URI. */
+    private fun pluginName(fullId: String, uri: String): String =
+        runCatching { engine.getAvailablePlugins().firstOrNull { it.fullId == fullId }?.name }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: uri.trimEnd('/', '#').substringAfterLast('/').substringAfterLast('#').ifEmpty { uri }
 
     /**
      * List all saved presets.

@@ -32,8 +32,10 @@ import com.varcain.guitarrackcraft.engine.NativeEngine
 import com.varcain.guitarrackcraft.engine.PlaybackEngine
 import com.varcain.guitarrackcraft.engine.RecordingEntry
 import com.varcain.guitarrackcraft.engine.RecordingManager
+import com.varcain.guitarrackcraft.engine.LastState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -47,6 +49,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.isActive
@@ -159,9 +163,12 @@ class PlaybackMessage(
  * The tracks played along with the live guitar, their shared transport, and
  * takes recorded over them. Owns the engine's playback session.
  */
+@OptIn(FlowPreview::class)
 class PlaybackController(
     private val app: Application,
     private val scope: CoroutineScope,
+    /** The rack and playback being restored: the tracks stay as they are until it's done. */
+    val restoring: StateFlow<Boolean>,
 ) {
     private val prefs = app.getSharedPreferences("playback", Context.MODE_PRIVATE)
 
@@ -217,15 +224,27 @@ class PlaybackController(
     /** Names of takes recorded, not yet listed. */
     private val addingTakes = mutableSetOf<String>()
 
+    /** Engine stops so far: a load failing across one was interrupted, its file not missing. */
+    @Volatile private var engineStops = 0
+
+    /** Files decoded for tracks, kept while the app is not running. */
+    private val workDir = LastState.playbackWorkDir(app)
+    /** The playback as it was put back: saved only once it is. */
+    @Volatile private var restored = false
+
     init {
         // Start empty: the engine outlives this (a new screen in the same
-        // process), and files decoded for tracks earlier are no one's now
+        // process). The tracks come back by [restoreLast]; files decoded for
+        // others earlier are no one's now.
         scope.launch(Dispatchers.IO) {
             loadMutex.withLock {
                 PlaybackEngine.pause()
                 PlaybackEngine.setLiveMuted(false)
                 for (slot in 0 until PlaybackEngine.MAX_TRACKS) PlaybackEngine.removeTrack(slot)
-                File(app.cacheDir, CACHE_DIR).listFiles()?.forEach { it.delete() }
+                File(app.cacheDir, LEGACY_CACHE_DIR).deleteRecursively()
+                val kept = runCatching { SessionStore.readLast(LastState.playbackFile(app)) }.getOrNull()
+                    ?.doc?.tracks?.mapNotNull { it.sourcePath }?.toSet().orEmpty()
+                workDir.listFiles()?.filter { it.absolutePath !in kept }?.forEach { it.delete() }
             }
         }
         scope.launch {
@@ -233,6 +252,12 @@ class PlaybackController(
                 if (_tracks.value.isNotEmpty() && engineRunning()) refreshTransport()
                 delay(POLL_MS)
             }
+        }
+        // Saved as it changes, so a crash loses little
+        scope.launch {
+            combine(_tracks, _solo, _loop, _liveMuted, _sessionName) { t, solo, loop, live, name ->
+                listOf(docOf(t, solo, loop, live), name)
+            }.drop(1).debounce(SAVE_DELAY_MS).collect { saveLast() }
         }
     }
 
@@ -245,11 +270,10 @@ class PlaybackController(
 
     /** Adds a file from the device: decoded to a WAV the session owns. */
     fun addFile(uri: Uri, name: String, kind: TrackKind) {
-        if (!checkCanAdd()) return
+        if (restoringNow() || !checkCanAdd()) return
         scope.launch {
             _busy.value = "Loading $name…"
-            val dir = File(app.cacheDir, CACHE_DIR).apply { mkdirs() }
-            val out = File(dir, "track_${System.nanoTime()}.wav")
+            val out = File(workDir.apply { mkdirs() }, "track_${System.nanoTime()}.wav")
             try {
                 withContext(Dispatchers.IO) { AudioDecoder.decodeToWav(app, uri, out) }
                 val tone = if (kind == TrackKind.DI && rackTrack() == null) TrackTone.RACK else TrackTone.DRY
@@ -273,7 +297,7 @@ class PlaybackController(
 
     /** Adds one of the app's recordings, with its DI and its recorded tone. */
     fun addRecording(entry: RecordingEntry, tone: TrackTone = TrackTone.RECORDED) {
-        if (!checkCanAdd()) return
+        if (restoringNow() || !checkCanAdd()) return
         scope.launch {
             _busy.value = "Loading ${entry.displayName}…"
             try {
@@ -361,6 +385,7 @@ class PlaybackController(
     }
 
     fun remove(slot: Int) {
+        if (restoringNow()) return
         val t = track(slot) ?: return
         _tracks.value = _tracks.value.filterNot { it.slot == slot }
         if (_solo.value == slot) {
@@ -385,6 +410,7 @@ class PlaybackController(
 
     /** Removes every track and starts a new, unsaved session. */
     fun removeAll() {
+        if (restoringNow()) return
         if (_take.value != null) {
             message("Stop recording first")
             return
@@ -404,7 +430,7 @@ class PlaybackController(
     /** Saves the session under [name], replacing one saved so before. */
     fun saveSession(name: String) {
         val title = name.trim()
-        if (title.isEmpty()) return
+        if (title.isEmpty() || restoringNow()) return
         if (_take.value != null) {
             message("Stop recording first")
             return
@@ -469,6 +495,7 @@ class PlaybackController(
 
     /** Replaces the tracks with a saved session's. */
     fun openSession(session: SavedSession) {
+        if (restoringNow()) return
         if (!engineRunning()) {
             message("Start the engine to open a session")
             return
@@ -481,29 +508,22 @@ class PlaybackController(
             _busy.value = "Opening ${session.name}…"
             try {
                 val file = withContext(Dispatchers.IO) { SessionStore.read(session.dir) }
-                val missing = mutableListOf<String>()
+                val missing: List<String>
                 loadMutex.withLock {
                     clearTracksNow()
-                    val loaded = mutableListOf<SessionTrack>()
-                    var solo: Int? = null
-                    file.doc.tracks.forEachIndexed { i, d ->
-                        val track = trackFromDoc(d, slot = loaded.size)?.let { loadIntoEngine(it) }
-                        if (track == null) {
-                            missing += d.name
-                        } else {
-                            if (file.doc.solo == i) solo = track.slot
-                            loaded += track
-                        }
+                    val result = loadDocNow(file.doc, emptySet(), file.positionSec)
+                    if (result == null) {
+                        // The engine stopped: none of it opened, the session stays as saved
+                        _loop.value = LoopState()
+                        _sessionName.value = null
+                        sessionDir = null
+                        savedDoc.value = null
+                        afterLengthChange()
+                        message("Opening ${file.name} was interrupted: the engine stopped")
+                        return@launch
                     }
-                    _tracks.value = loaded
-                    _solo.value = solo
-                    _loop.value = file.doc.loop
-                    _liveMuted.value = file.doc.liveMuted
-                    PlaybackEngine.setLiveMuted(file.doc.liveMuted)
+                    missing = result
                     file.view?.let(::setView)
-                    pushGains()
-                    afterLengthChange()
-                    seek(file.positionSec.coerceIn(0.0, PlaybackEngine.lengthSec()))
                     _sessionName.value = file.name
                     sessionDir = session.dir
                     // Missing tracks make it differ from what was saved
@@ -524,6 +544,7 @@ class PlaybackController(
 
     /** Deletes a saved session. Open, its tracks stay, unsaved. */
     suspend fun deleteSession(session: SavedSession) {
+        if (restoringNow()) return
         // Done whole, even if the caller goes away meanwhile
         scope.launch { deleteSessionNow(session) }.join()
     }
@@ -534,11 +555,11 @@ class PlaybackController(
             val tracks = _tracks.value
             val kept = withContext(Dispatchers.IO) {
                 // Tracks playing the session's files get them back as their own
-                val cache = File(app.cacheDir, CACHE_DIR).apply { mkdirs() }
+                workDir.mkdirs()
                 val moved = tracks.mapNotNull { t ->
                     val src = File(t.sourcePath)
                     if (t.recordingTimestamp != null || src.parentFile?.canonicalPath != dirPath) return@mapNotNull null
-                    val target = File(cache, "track_${System.nanoTime()}.wav")
+                    val target = File(workDir, "track_${System.nanoTime()}.wav")
                     if (!src.renameTo(target)) src.copyTo(target, overwrite = true)
                     t.slot to target.absolutePath
                 }.toMap()
@@ -812,6 +833,120 @@ class PlaybackController(
         }
     }
 
+    /**
+     * Loads a doc's tracks, with its solo, loop and live mute, and seeks to
+     * [positionSec]; tracks playing a file of [owned] own it. Returns the
+     * names of tracks whose files are gone, or null if the engine stopped
+     * meanwhile: then what loaded is taken out again and nothing changes.
+     * Under [loadMutex], the engine empty.
+     */
+    private suspend fun loadDocNow(doc: SessionDoc, owned: Set<String>, positionSec: Double): List<String>? {
+        val stops = engineStops
+        val missing = mutableListOf<String>()
+        val loaded = mutableListOf<SessionTrack>()
+        var solo: Int? = null
+        doc.tracks.forEachIndexed { i, d ->
+            val t = trackFromDoc(d, slot = loaded.size)
+                ?.let { it.copy(ownsSource = it.recordingTimestamp == null && it.sourcePath in owned) }
+            val track = t?.let { loadIntoEngine(it) }
+            if (track == null && t != null && (!engineRunning() || engineStops != stops)) {
+                // Its file is there: not missing, the engine stopped
+                withContext(Dispatchers.IO) { loaded.forEach { PlaybackEngine.removeTrack(it.slot) } }
+                return null
+            }
+            if (track == null) {
+                missing += d.name
+            } else {
+                if (doc.solo == i) solo = track.slot
+                loaded += track
+            }
+        }
+        _tracks.value = loaded
+        _solo.value = solo
+        _loop.value = doc.loop
+        _liveMuted.value = doc.liveMuted
+        PlaybackEngine.setLiveMuted(doc.liveMuted)
+        pushGains()
+        afterLengthChange()
+        seek(positionSec.coerceIn(0.0, PlaybackEngine.lengthSec()))
+        return missing
+    }
+
+    // --- The playback as it was ---
+
+    /**
+     * Puts back the playback as the app was last left: once per screen, the
+     * engine running. Stopped, where it was. False if the engine isn't
+     * running, to be tried again when it is.
+     */
+    suspend fun restoreLast(): Boolean {
+        // Until then nothing is saved over what there is to restore
+        if (restored) return true
+        if (!engineRunning()) return false
+        // Cancelled (the screen closed) or the engine stopped, it isn't restored:
+        // nothing is saved over it
+        var cancelled = false
+        var interrupted = false
+        try {
+            val last = withContext(Dispatchers.IO) {
+                runCatching { SessionStore.readLast(LastState.playbackFile(app)) }
+                    .onFailure { Log.e(TAG, "Reading the last playback failed", it) }.getOrNull()
+            }
+            if (last == null || last.doc.tracks.isEmpty()) return true
+            _busy.value = "Restoring playback…"
+            val missing: List<String>
+            loadMutex.withLock {
+                if (_tracks.value.isNotEmpty()) return true
+                // Again if the engine is back already; else when it starts
+                var result = loadDocNow(last.doc, last.owned, last.positionSec)
+                var tries = 1
+                while (result == null && engineRunning() && tries++ < LOAD_TRIES) {
+                    result = loadDocNow(last.doc, last.owned, last.positionSec)
+                }
+                if (result == null) {
+                    interrupted = true
+                    return false
+                }
+                missing = result
+                val dir = last.sessionDir?.let(::File)
+                val saved = dir?.let { withContext(Dispatchers.IO) { runCatching { SessionStore.read(it) }.getOrNull() } }
+                if (saved != null) {
+                    _sessionName.value = last.sessionName ?: saved.name
+                    sessionDir = dir
+                    savedDoc.value = saved.doc
+                }
+            }
+            if (missing.isNotEmpty()) message("Restored playback, missing: ${missing.joinToString()}")
+        } catch (e: CancellationException) {
+            cancelled = true
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Restoring playback failed", e)
+        } finally {
+            _busy.value = null
+            if (!cancelled && !interrupted) restored = true
+        }
+        return true
+    }
+
+    /** Saves the playback as it is, to restore on the next start. */
+    fun saveLast() {
+        if (!restored) return
+        val last = LastPlayback(
+            doc = currentDoc(),
+            owned = _tracks.value.filter { it.ownsSource }.map { it.sourcePath }.toSet(),
+            positionSec = _transport.value.positionSec,
+            sessionName = _sessionName.value,
+            sessionDir = sessionDir?.absolutePath,
+        )
+        LastState.scope.launch {
+            LastState.writeLock.withLock {
+                runCatching { SessionStore.writeLast(LastState.playbackFile(app), last) }
+                    .onFailure { Log.e(TAG, "Saving the playback failed", it) }
+            }
+        }
+    }
+
     /** Takes every track out of the engine; under [loadMutex]. */
     private suspend fun clearTracksNow() {
         PlaybackEngine.pause()
@@ -1004,6 +1139,7 @@ class PlaybackController(
 
     /** The engine stopped, and the transport with it: it doesn't go on by itself. */
     fun onEngineStopped() {
+        engineStops++
         PlaybackEngine.pause()
         if (_transport.value.playing) _transport.value = _transport.value.copy(playing = false)
     }
@@ -1057,6 +1193,12 @@ class PlaybackController(
     // --- Internals ---
 
     private fun engineRunning() = NativeEngine.getInstance().isEngineRunning()
+
+    /** Whether the restore runs, told if so: the tracks can't change until it's done. */
+    fun restoringNow(): Boolean {
+        if (restoring.value) message(RESTORING_NOTICE)
+        return restoring.value
+    }
 
     private fun checkCanAdd(): Boolean {
         if (!engineRunning()) {
@@ -1181,7 +1323,10 @@ class PlaybackController(
     companion object {
         private const val TAG = "Playback"
         private const val KEY_VIEW = "view"
-        private const val CACHE_DIR = "playback"
+        /** Where earlier versions decoded tracks to. */
+        private const val LEGACY_CACHE_DIR = "playback"
+        private const val SAVE_DELAY_MS = 1000L
+        const val RESTORING_NOTICE = "Wait until the rack and playback are restored"
         private const val EXPORT_DIR = "export"
         private const val CHUNK_FRAMES = 8192
         /** Share of the progress bar for playing the mix through live. */

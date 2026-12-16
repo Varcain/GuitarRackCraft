@@ -20,6 +20,7 @@
 package com.varcain.guitarrackcraft.playback
 
 import android.content.Context
+import com.varcain.guitarrackcraft.engine.LastState.writeAtomically
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -56,6 +57,19 @@ data class SavedSession(
     val dir: File,
     val savedAt: Long,
     val trackCount: Int,
+)
+
+/**
+ * The playback as it was when the app was last used, to put back on the
+ * next start: tracks by their files' paths, [owned] those decoded for it.
+ */
+class LastPlayback(
+    val doc: SessionDoc,
+    val owned: Set<String>,
+    val positionSec: Double,
+    /** The saved session it is, if any. */
+    val sessionName: String?,
+    val sessionDir: String?,
 )
 
 /** A saved session, read back. */
@@ -116,13 +130,58 @@ object SessionStore {
             ?: emptyList()
 
     fun write(dir: File, name: String, doc: SessionDoc, positionSec: Double, view: PlaybackView) {
+        // Device files by name in the folder, so it can move
+        val json = docToJson(doc) { File(it).name }.apply {
+            put("format", FORMAT)
+            put("name", name)
+            put("savedAt", System.currentTimeMillis())
+            put("positionSec", positionSec)
+            put("view", view.name)
+        }
+        writeAtomically(File(dir, SESSION_FILE), json.toString(2))
+    }
+
+    fun read(dir: File): SessionFile {
+        val json = JSONObject(File(dir, SESSION_FILE).readText())
+        return SessionFile(
+            name = json.optString("name", dir.name),
+            doc = docFromJson(json) { File(dir, it).absolutePath },
+            positionSec = json.optDouble("positionSec", 0.0),
+            view = enumOrNull<PlaybackView>(json.optString("view")),
+        )
+    }
+
+    fun writeLast(file: File, last: LastPlayback) {
+        val json = docToJson(last.doc) { it }.apply {
+            put("owned", JSONArray(last.owned.toList()))
+            put("positionSec", last.positionSec)
+            last.sessionName?.let { put("sessionName", it) }
+            last.sessionDir?.let { put("sessionDir", it) }
+        }
+        writeAtomically(file, json.toString())
+    }
+
+    fun readLast(file: File): LastPlayback? {
+        if (!file.exists()) return null
+        val json = JSONObject(file.readText())
+        val owned = json.optJSONArray("owned")
+        return LastPlayback(
+            doc = docFromJson(json) { it },
+            owned = (0 until (owned?.length() ?: 0)).map { owned!!.getString(it) }.toSet(),
+            positionSec = json.optDouble("positionSec", 0.0),
+            sessionName = json.optString("sessionName").takeIf { it.isNotEmpty() },
+            sessionDir = json.optString("sessionDir").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    /** A doc as JSON, a track's device file written as [fileValue] gives it. */
+    private fun docToJson(doc: SessionDoc, fileValue: (String) -> String): JSONObject {
         val tracks = JSONArray()
         doc.tracks.forEach { t ->
             tracks.put(JSONObject().apply {
                 put("name", t.name)
                 put("kind", t.kind.name)
-                // Device files by name in the folder, so it can move
-                t.sourcePath?.let { put("file", File(it).name) }
+                t.sourcePath?.let { put("file", fileValue(it)) }
                 t.recording?.let { put("recording", it) }
                 put("tone", t.tone.name)
                 put("volume", t.volume.toDouble())
@@ -131,12 +190,7 @@ object SessionStore {
                 put("offsetSec", t.offsetSec)
             })
         }
-        val json = JSONObject().apply {
-            put("format", FORMAT)
-            put("name", name)
-            put("savedAt", System.currentTimeMillis())
-            put("positionSec", positionSec)
-            put("view", view.name)
+        return JSONObject().apply {
             put("liveMuted", doc.liveMuted)
             doc.solo?.let { put("solo", it) }
             put("loop", JSONObject().apply {
@@ -146,17 +200,10 @@ object SessionStore {
             })
             put("tracks", tracks)
         }
-        // Written whole, then put in place, so a crash leaves the last save
-        val tmp = File(dir, "$SESSION_FILE.tmp")
-        tmp.writeText(json.toString(2))
-        if (!tmp.renameTo(File(dir, SESSION_FILE))) {
-            File(dir, SESSION_FILE).writeText(json.toString(2))
-            tmp.delete()
-        }
     }
 
-    fun read(dir: File): SessionFile {
-        val json = JSONObject(File(dir, SESSION_FILE).readText())
+    /** A doc from JSON, a track's device file found by [filePath]. */
+    private fun docFromJson(json: JSONObject, filePath: (String) -> String): SessionDoc {
         val arr = json.optJSONArray("tracks") ?: JSONArray()
         val tracks = (0 until arr.length()).mapNotNull { i ->
             val t = arr.getJSONObject(i)
@@ -164,7 +211,7 @@ object SessionStore {
             SessionTrackDoc(
                 name = t.optString("name", "Track ${i + 1}"),
                 kind = kind,
-                sourcePath = t.optString("file").takeIf { it.isNotEmpty() }?.let { File(dir, it).absolutePath },
+                sourcePath = t.optString("file").takeIf { it.isNotEmpty() }?.let(filePath),
                 recording = t.optString("recording").takeIf { it.isNotEmpty() },
                 tone = enumOrNull<TrackTone>(t.optString("tone")) ?: TrackTone.DRY,
                 volume = t.optDouble("volume", 1.0).toFloat(),
@@ -174,20 +221,15 @@ object SessionStore {
             )
         }
         val loop = json.optJSONObject("loop")
-        return SessionFile(
-            name = json.optString("name", dir.name),
-            doc = SessionDoc(
-                tracks = tracks,
-                solo = if (json.has("solo")) json.optInt("solo") else null,
-                loop = LoopState(
-                    enabled = loop?.optBoolean("enabled", false) ?: false,
-                    startSec = loop?.optDouble("startSec", 0.0) ?: 0.0,
-                    endSec = loop?.optDouble("endSec", 0.0) ?: 0.0,
-                ),
-                liveMuted = json.optBoolean("liveMuted", false),
+        return SessionDoc(
+            tracks = tracks,
+            solo = if (json.has("solo")) json.optInt("solo") else null,
+            loop = LoopState(
+                enabled = loop?.optBoolean("enabled", false) ?: false,
+                startSec = loop?.optDouble("startSec", 0.0) ?: 0.0,
+                endSec = loop?.optDouble("endSec", 0.0) ?: 0.0,
             ),
-            positionSec = json.optDouble("positionSec", 0.0),
-            view = enumOrNull<PlaybackView>(json.optString("view")),
+            liveMuted = json.optBoolean("liveMuted", false),
         )
     }
 

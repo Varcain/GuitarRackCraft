@@ -48,6 +48,7 @@ import androidx.lifecycle.lifecycleScope
 import com.varcain.guitarrackcraft.debug.DebugHooks
 import com.varcain.guitarrackcraft.engine.AudioEngine
 import com.varcain.guitarrackcraft.engine.EngineInitHelper
+import com.varcain.guitarrackcraft.engine.LastState
 import com.varcain.guitarrackcraft.engine.UsbAudioManager
 import com.varcain.guitarrackcraft.ui.loading.PluginExtractScreen
 import com.varcain.guitarrackcraft.ui.navigation.AppNavigation
@@ -104,6 +105,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Counts this start; after starts that crashed, sets the last state aside
+        LastState.begin(applicationContext)
 
         // Ensure hardware volume buttons always adjust Media volume (needed when Direct USB
         // Audio bypasses AudioFlinger so Android wouldn't otherwise see an active media stream).
@@ -253,10 +256,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prepareLv2AndInitEngine() {
-        extractLV2Assets()
-        EngineInitHelper.initEngine(this) { extracted, total ->
-            extractedCount = extracted
-            extractTotalCount = total
+        // Once per process: a new activity keeps the engine and the rack as they are
+        EngineInitHelper.initOnce {
+            extractLV2Assets()
+            EngineInitHelper.initEngine(this) { extracted, total ->
+                extractedCount = extracted
+                extractTotalCount = total
+            }
         }
     }
 

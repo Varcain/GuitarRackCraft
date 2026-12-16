@@ -355,6 +355,8 @@ fun PlaybackSheet(
     val view by controller.view.collectAsState()
     val take by controller.take.collectAsState()
     val busy by controller.busy.collectAsState()
+    val restoring by controller.restoring.collectAsState()
+    val blockingOperation by viewModel.blockingOperation.collectAsState()
     val solo by controller.solo.collectAsState()
     val liveMuted by controller.liveMuted.collectAsState()
     val isRecording by viewModel.isRecording.collectAsState()
@@ -389,30 +391,44 @@ fun PlaybackSheet(
         if (uri != null) scope.launch { controller.addFile(uri, displayName(context, uri), kind) }
     }
     val pickFile: (TrackKind) -> Unit = { kind ->
-        if (!isEngineRunning) {
-            controller.notice("Start the engine to add tracks")
-        } else {
-            pendingKind = kind.name
-            // Ogg files are often typed application/ogg
-            picker.launch(arrayOf("audio/*", "application/ogg"))
+        when {
+            controller.restoringNow() -> {}
+            !isEngineRunning -> controller.notice("Start the engine to add tracks")
+            else -> {
+                pendingKind = kind.name
+                // Ogg files are often typed application/ogg
+                picker.launch(arrayOf("audio/*", "application/ogg"))
+            }
         }
     }
     val openAdd = {
-        if (isEngineRunning) showAdd = true else controller.notice("Start the engine to add tracks")
+        when {
+            controller.restoringNow() -> {}
+            isEngineRunning -> showAdd = true
+            else -> controller.notice("Start the engine to add tracks")
+        }
     }
     val toggleTake = { viewModel.toggleRecording(context, asTake = true) }
     // A recording's preset into the rack, the outcome shown where playback is
     val loadPreset: (RecordingEntry, (Boolean) -> Unit) -> Unit = { entry, done ->
         val name = RecordingManager.shortName(entry.timestamp)
-        scope.launch {
+        if (controller.restoringNow()) {
+            done(false)
+        } else scope.launch {
             val json = withContext(Dispatchers.IO) { entry.readPresetJson() }
             if (json == null) {
                 controller.notice("$name has no preset")
                 done(false)
             } else {
-                viewModel.loadRecordingPreset(json) { ok ->
-                    controller.notice(if (ok) "Rack set to the preset of $name" else "Can't load the preset of $name")
-                    done(ok)
+                viewModel.loadRecordingPreset(json) { result ->
+                    controller.notice(
+                        when {
+                            result == null -> "Can't load the preset of $name"
+                            result.problem != null -> "Rack set to the preset of $name, ${result.problem}"
+                            else -> "Rack set to the preset of $name"
+                        }
+                    )
+                    done(result != null)
                 }
             }
         }
@@ -433,7 +449,8 @@ fun PlaybackSheet(
                 onNewSession = { if (unsaved) confirmNew = true else controller.removeAll() },
                 onExport = { showExport = true },
             )
-            busy?.let {
+            // Restoring, the rack's progress shown here too
+            (busy ?: if (restoring) blockingOperation ?: "Restoring playback…" else null)?.let {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -31,6 +31,21 @@ object EngineInitHelper {
 
     private const val TAG = "EngineInitHelper"
 
+    /** The engine was set up in this process. */
+    @Volatile private var processReady = false
+
+    /**
+     * Runs [init], which sets the engine up and says whether it did, once per
+     * process: a new activity in the same process (Back then back in, a
+     * configuration change) finds the engine, with the rack in it, as it
+     * was. nativeInit again would replace them with empty ones.
+     */
+    @Synchronized
+    fun initOnce(init: () -> Boolean): Boolean {
+        if (!processReady) processReady = init()
+        return processReady
+    }
+
     /**
      * Initialize the native engine with LV2 path, native lib dir, and files dir.
      * For playstore flavor, extracts plugin .so from PAD packs first.
