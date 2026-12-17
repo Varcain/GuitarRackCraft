@@ -35,7 +35,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.varcain.guitarrackcraft.ui.browser.PluginBrowserScreen
 import com.varcain.guitarrackcraft.ui.modgui.ModguiScreen
 import com.varcain.guitarrackcraft.ui.rack.RackScreen
+import com.varcain.guitarrackcraft.ui.vst.VST_ACTION_IMPORT
+import com.varcain.guitarrackcraft.ui.vst.VST_ACTION_INSTALL
 import com.varcain.guitarrackcraft.ui.vst.VST_MANAGER_ROUTE
+import com.varcain.guitarrackcraft.ui.vst.vstManagerActionRoute
 import com.varcain.guitarrackcraft.ui.vst.vstManagerRoute
 import com.varcain.guitarrackcraft.ui.rack.RackViewModel
 import com.varcain.guitarrackcraft.ui.recordings.RecordingsScreen
@@ -149,7 +152,10 @@ fun AppNavigation(
                 val replaceIndex = entry.arguments?.getInt("replaceIndex") ?: -1
                 PluginBrowserScreen(
                     replaceIndex = replaceIndex,
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    onImportVst = { navController.navigate(vstManagerActionRoute(VST_ACTION_IMPORT)) },
+                    onInstallVst = { navController.navigate(vstManagerActionRoute(VST_ACTION_INSTALL)) },
+                    onManageVst = { navController.navigate(VST_MANAGER_ROUTE) }
                 )
             }
             composable(Screen.Settings.route) {

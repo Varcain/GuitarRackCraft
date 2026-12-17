@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,7 +85,7 @@ data class VstExecutableEntry(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VstManagerScreen(onNavigateBack: () -> Unit) {
+fun VstManagerScreen(onNavigateBack: () -> Unit, initialAction: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(VstRegistry.read(context)) }
@@ -92,6 +93,10 @@ fun VstManagerScreen(onNavigateBack: () -> Unit) {
     var importingName by remember { mutableStateOf<String?>(null) }
 
     var blockingOperation by remember { mutableStateOf<String?>(null) }
+
+    // Set once initialAction's picker was opened. Declared above the installer
+    // early return so it stays composed (and saved) while the installer runs.
+    var initialActionDone by rememberSaveable { mutableStateOf(false) }
 
     // Plugin-editor renderer selector. Turnip (GPU) is only offered on Adreno
     // devices; everywhere else only software lavapipe can run.
@@ -225,6 +230,17 @@ fun VstManagerScreen(onNavigateBack: () -> Unit) {
                 is ImportResult.Err ->
                     Toast.makeText(context, result.reason, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    // Shortcut from the plugin browser: open the matching picker once. A
+    // cancelled picker just leaves the user here.
+    LaunchedEffect(Unit) {
+        if (initialActionDone) return@LaunchedEffect
+        initialActionDone = true
+        when (initialAction) {
+            VST_ACTION_IMPORT -> pickerLauncher.launch(arrayOf("*/*"))
+            VST_ACTION_INSTALL -> exePickerLauncher.launch(arrayOf("*/*"))
         }
     }
 

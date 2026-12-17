@@ -23,6 +23,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.varcain.guitarrackcraft.BuildConfig
 import com.varcain.guitarrackcraft.engine.FavoritesManager
 import com.varcain.guitarrackcraft.engine.PluginInfo
 import com.varcain.guitarrackcraft.engine.RackManager
@@ -76,6 +77,9 @@ object PluginCategoryMapping {
     const val AUTHOR_UNKNOWN = "Unknown"
     const val AUTHOR_WINDOWS_VST = "Windows VST"
 
+    /** Fallback category for plugins without an LV2 class. */
+    const val CATEGORY_OTHER = "Other"
+
     /** Maps LV2 plugin class names to display categories. */
     private val LV2_CLASS_TO_CATEGORY = mapOf(
         "DistortionPlugin" to "Distortion",
@@ -108,9 +112,9 @@ object PluginCategoryMapping {
             .find { it.key.lowercase() == normalizedName }
             ?.value
         if (lv2Class != null) {
-            return LV2_CLASS_TO_CATEGORY[lv2Class] ?: "Other"
+            return LV2_CLASS_TO_CATEGORY[lv2Class] ?: CATEGORY_OTHER
         }
-        return "Other"
+        return CATEGORY_OTHER
     }
     
     /**
@@ -148,7 +152,8 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
     private val _groupedPlugins = MutableStateFlow<List<AuthorGroup>>(emptyList())
     val groupedPlugins: StateFlow<List<AuthorGroup>> = _groupedPlugins.asStateFlow()
     
-    private val _isLoading = MutableStateFlow(false)
+    // Starts true so a fresh screen shows the spinner, not "No plugins", until refresh() loads
+    private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
     
     private val _errorMessage = MutableStateFlow<String?>(null)
@@ -178,12 +183,9 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
     /** Set of plugin names that have working binaries */
     private var availablePlugins: Set<String> = emptySet()
 
+    // Plugins are loaded by refresh(), which the screen calls each time it's shown
     init {
         _favorites.value = FavoritesManager.getFavorites(appContext)
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { loadMetadata() }
-            loadPluginsInternal()
-        }
     }
     
     /**
@@ -302,10 +304,6 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
         )
     }
 
-    private fun loadPlugins() {
-        viewModelScope.launch { loadPluginsInternal() }
-    }
-
     private suspend fun loadPluginsInternal() {
         _isLoading.value = true
         _errorMessage.value = null
@@ -342,13 +340,19 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
         val metadataAuthors = pluginMetadata?.authors ?: emptyMap()
         val metadataCategories = pluginMetadata?.categories ?: emptyMap()
         val byAuthor = plugins.groupBy { PluginCategoryMapping.getAuthor(it.name, it.format, metadataAuthors) }
+            .let { groups ->
+                // The Windows VST section always shows (it holds the import shortcuts)
+                if (BuildConfig.HAS_VST_HOST && PluginCategoryMapping.AUTHOR_WINDOWS_VST !in groups) {
+                    groups + (PluginCategoryMapping.AUTHOR_WINDOWS_VST to emptyList())
+                } else groups
+            }
 
         val authorGroups = byAuthor.map { (author, authorPlugins) ->
             val byCategory = authorPlugins.groupBy { PluginCategoryMapping.getCategory(it.name, metadataCategories) }
 
             val sortedCategories = byCategory.toList()
                 .sortedBy { (category, _) ->
-                    if (category == "Other") "\uFFFF" else category
+                    if (category == PluginCategoryMapping.CATEGORY_OTHER) "\uFFFF" else category
                 }
                 .map { (category, catPlugins) ->
                     PluginCategory(
@@ -383,7 +387,7 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
         val byCategory = favPlugins.groupBy { PluginCategoryMapping.getCategory(it.name, metadataCategories) }
         val favCategories = byCategory.toList()
             .sortedBy { (category, _) ->
-                if (category == "Other") "\uFFFF" else category
+                if (category == PluginCategoryMapping.CATEGORY_OTHER) "\uFFFF" else category
             }
             .map { (category, catPlugins) ->
                 PluginCategory(
@@ -496,7 +500,11 @@ class PluginBrowserViewModel(application: Application) : AndroidViewModel(applic
         _groupedPlugins.value = groupPluginsByAuthorAndCategory(_plugins.value)
     }
 
+    /** Reloads metadata too, so newly imported VSTs get their arch badge. */
     fun refresh() {
-        loadPlugins()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { loadMetadata() }
+            loadPluginsInternal()
+        }
     }
 }

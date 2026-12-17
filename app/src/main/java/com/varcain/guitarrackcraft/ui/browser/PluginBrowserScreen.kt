@@ -31,7 +31,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
@@ -48,17 +51,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.varcain.guitarrackcraft.BuildConfig
 import com.varcain.guitarrackcraft.engine.PluginInfo
 import com.varcain.guitarrackcraft.engine.UiType
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +77,9 @@ import kotlinx.coroutines.withContext
 fun PluginBrowserScreen(
     replaceIndex: Int = -1,
     onNavigateBack: () -> Unit,
+    onImportVst: () -> Unit = {},
+    onInstallVst: () -> Unit = {},
+    onManageVst: () -> Unit = {},
     viewModel: PluginBrowserViewModel = viewModel()
 ) {
     val groupedPlugins by viewModel.groupedPlugins.collectAsState()
@@ -189,30 +199,36 @@ fun PluginBrowserScreen(
 
                                 // Categories (only show if author is expanded)
                                 if (expandedAuthors.contains(authorGroup.name)) {
+                                    // A lone "Other" subsection says nothing; list its plugins directly
+                                    val flat = authorGroup.categories.singleOrNull()?.name ==
+                                        PluginCategoryMapping.CATEGORY_OTHER
                                     authorGroup.categories.forEach { category ->
                                         val categoryKey = "${authorGroup.name}|${category.name}"
                                         val isCategoryExpanded = expandedCategories.contains(categoryKey)
 
                                         // Category header
-                                        item(key = "category_${categoryKey}") {
-                                            CategoryHeader(
-                                                categoryName = category.name,
-                                                pluginCount = category.plugins.size,
-                                                isExpanded = isCategoryExpanded,
-                                                onToggle = {
-                                                    viewModel.toggleCategory(authorGroup.name, category.name)
-                                                }
-                                            )
+                                        if (!flat) {
+                                            item(key = "category_${categoryKey}") {
+                                                CategoryHeader(
+                                                    categoryName = category.name,
+                                                    pluginCount = category.plugins.size,
+                                                    isExpanded = isCategoryExpanded,
+                                                    onToggle = {
+                                                        viewModel.toggleCategory(authorGroup.name, category.name)
+                                                    }
+                                                )
+                                            }
                                         }
 
                                         // Plugins in category (only show if category is expanded)
-                                        if (isCategoryExpanded) {
+                                        if (flat || isCategoryExpanded) {
                                             items(
                                                 items = category.plugins,
                                                 key = { "${authorGroup.name}_${category.name}_${it.fullId}" }
                                             ) { plugin ->
                                                 PluginItem(
                                                     plugin = plugin,
+                                                    startPadding = if (flat) 16.dp else 32.dp,
                                                     isFavorite = favorites.contains(plugin.fullId),
                                                     onToggleFavorite = { viewModel.toggleFavorite(plugin.fullId) },
                                                     onClick = {
@@ -233,6 +249,27 @@ fun PluginBrowserScreen(
                                                     }
                                                 )
                                             }
+                                        }
+                                    }
+
+                                    // VST shortcuts, always at the bottom of the Windows VST section
+                                    if (BuildConfig.HAS_VST_HOST &&
+                                        authorGroup.name == PluginCategoryMapping.AUTHOR_WINDOWS_VST
+                                    ) {
+                                        item(key = "vst_action_import") {
+                                            BrowserActionRow(Icons.Default.Add, "Import Windows VST", onImportVst)
+                                        }
+                                        item(key = "vst_action_install") {
+                                            BrowserActionRow(
+                                                icon = Icons.Default.Download,
+                                                label = "Install Windows VST from .exe",
+                                                // The picker opens straight away, skipping the manager's hint
+                                                hint = "Select the .exe with any .bin files",
+                                                onClick = onInstallVst
+                                            )
+                                        }
+                                        item(key = "vst_action_manage") {
+                                            BrowserActionRow(Icons.Default.Extension, "Manage VST", onManageVst)
                                         }
                                     }
                                 }
@@ -327,7 +364,11 @@ fun AuthorHeader(
                 )
             }
             Text(
-                text = "$pluginCount plugins",
+                text = when (pluginCount) {
+                    0 -> "No plugins"
+                    1 -> "1 plugin"
+                    else -> "$pluginCount plugins"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
             )
@@ -379,6 +420,48 @@ fun CategoryHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
             )
+        }
+    }
+}
+
+/** Action row inside a section (e.g. VST import shortcuts); styled apart from plugin rows. */
+@Composable
+private fun BrowserActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    hint: String? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Column {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (hint != null) {
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -436,6 +519,7 @@ fun PluginThumbnail(
 @Composable
 fun PluginItem(
     plugin: PluginInfo,
+    startPadding: Dp = 32.dp,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onClick: () -> Unit
@@ -443,7 +527,7 @@ fun PluginItem(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 32.dp)
+            .padding(start = startPadding)
             .clickable(onClick = onClick)
             .testTag("browser_plugin_item"),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
