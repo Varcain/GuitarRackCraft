@@ -172,6 +172,9 @@ class VstInstallerViewModel(app: Application) : AndroidViewModel(app) {
                 // landed after the IK Product Manager + Native Access etc.
                 // managers had already been registered).
                 VstHostSetup.applyPluginPrefixSeeds(ctx, File(exe.prefixPath))
+                // Installer/manager COM classes (ShellLink, script engines, …);
+                // only prefixes that run installers or managers get these.
+                WineSetup.seedComRegistrations(ctx, File(exe.prefixPath))
             }
             Log.i(TAG, "launch: starting manager '${exe.displayName}' uuid=${exe.uuid} " +
                        "prefix=${exe.prefixPath}")
@@ -212,6 +215,7 @@ class VstInstallerViewModel(app: Application) : AndroidViewModel(app) {
                 // a running wineserver would stomp seeds on shutdown.
                 VstHostSetup.killWineserversForPrefix(env.prefixPath)
                 VstHostSetup.applyPluginPrefixSeeds(ctx, File(env.prefixPath))
+                WineSetup.seedComRegistrations(ctx, File(env.prefixPath))
             }
             Log.i(TAG, "installIntoEnv: running '$displayName' in environment ${env.displayName} " +
                        "prefix=${env.prefixPath}")
@@ -569,6 +573,9 @@ class VstInstallerViewModel(app: Application) : AndroidViewModel(app) {
              * to answer GetVersionEx() / RtlGetVersion() and to gate the
              * PE loader's version check. */
             WineSetup.seedWindowsVersion(dst)
+            // ShellLink (shortcuts), TaskbarList, script engines etc. — the
+            // base prefix doesn't carry them (see WineSetup.seedComRegistrations).
+            WineSetup.seedComRegistrations(ctx, dst)
             true
         }.getOrElse {
             Log.e(TAG, "prepareTemplate failed", it)
