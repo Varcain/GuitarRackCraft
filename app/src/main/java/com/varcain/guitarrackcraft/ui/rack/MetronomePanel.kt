@@ -47,14 +47,23 @@ internal fun MetronomePanel(state: MetronomeState, engineRunning: Boolean) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MetronomeIcon(state.beat == 0)
-                    Text("Metronome", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Metronome",
+                        modifier = if (expanded) Modifier.weight(1f) else Modifier,
+                        style = MaterialTheme.typography.titleMedium
+                    )
                     if (!expanded) {
                         Text("${state.bpm} BPM", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.weight(1f))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        modifier = if (expanded) Modifier.padding(end = 12.dp) else Modifier
+                    )
                 }
                 if (expanded) {
+                    Spacer(Modifier.width(8.dp))
                     MeterMenu(state)
                 } else {
                     FilledIconButton(onClick = state::togglePlay, enabled = engineRunning) {
