@@ -207,6 +207,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         )
         application.registerActivityLifecycleCallbacks(activityCallbacks)
         if (LastState.takeFreshStart()) {
+            metronome.stop()
             _presetMessage.value = "Started fresh after ${LastState.MAX_FAILED_STARTS + 1} crashed starts" +
                 (LastState.crashedRackPreset?.let { ". The rack is in presets as '$it'" } ?: "")
         }
@@ -282,13 +283,14 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             _streamInfo.value = AudioEngine.getStreamInfo()
             _sampleRate.value = AudioEngine.getSampleRate()
             _bufferFrameCount.value = AudioEngine.getBufferFrameCount()
+            metronome.onEngineStarted()
             playback.onEngineStarted()
             restoreOnce()
         } else {
             _streamInfo.value = AudioStreamInfo()
             _bufferFrameCount.value = 0
             playback.onEngineStopped()
-            metronome.stop()
+            metronome.onEngineStopped()
         }
     }
 
@@ -404,7 +406,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                 target != null && UsbAudioManager.isActiveDevice(target.deviceId)
             }
             android.util.Log.i("AudioLifecycle", "RackViewModel.restartEngine(keepUsb=$keepUsb)")
-            stopEngine(releaseUsb = !keepUsb)
+            shutdownEngine(releaseUsb = !keepUsb)
             delay(100)
             startConfiguredEngine(appCtx)
         }
@@ -427,7 +429,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         autoPermissionRequestedDeviceId = -1
         restartJob?.cancel()
         restartJob = viewModelScope.launch {
-            stopEngine(releaseUsb = true)
+            shutdownEngine(releaseUsb = true)
             delay(100)
             startConfiguredEngine(appCtx)
         }
@@ -632,7 +634,12 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         _xRunCount.value = 0
     }
 
-    fun stopEngine(releaseUsb: Boolean = true) {
+    fun stopEngine() {
+        metronome.stop()
+        shutdownEngine(releaseUsb = true)
+    }
+
+    private fun shutdownEngine(releaseUsb: Boolean) {
         android.util.Log.i("AudioLifecycle", "RackViewModel.stopEngine(releaseUsb=$releaseUsb) -> native (thread=${Thread.currentThread().name})")
         stopRecording()
         AudioEngine.stop()
@@ -657,7 +664,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             // A take adds a track
             if (asTake && playback.restoringNow()) return
             val dry = if (asTake) playback.beforeTake() else emptySet()
-            val files = RecordingManager.startRecordingFiles(context)
+            val files = RecordingManager.startRecordingFiles(context, metronome.snapshot())
             _isRecording.value = files != null
             if (files == null) {
                 _errorMessage.value = "Failed to start recording"
@@ -842,8 +849,9 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = try {
                 withBlockingOperation("Saving preset") {
+                    val snapshot = metronome.snapshot()
                     withContext(Dispatchers.IO) {
-                        presetManager.savePreset(ctx, name)
+                        presetManager.savePreset(ctx, name, snapshot)
                     }
                 }
             } catch (e: Exception) {
@@ -899,7 +907,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                     updateRackStateNow(forceNewInstanceIds = true)
                     requestSave(rack = true)
                 }
-                loaded.getOrThrow()
+                loaded.getOrThrow()?.also { it.metronome?.let(metronome::restore) }
             }
         } catch (e: Exception) {
             android.util.Log.e("AudioLifecycle", "Loading a preset failed: ${e.message}", e)

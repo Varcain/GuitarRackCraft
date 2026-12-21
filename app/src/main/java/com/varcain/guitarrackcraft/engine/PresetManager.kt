@@ -30,7 +30,10 @@ import java.io.File
  * How a preset loaded: [missing] the effects that couldn't be added (the
  * others are in the rack with their settings).
  */
-data class PresetLoad(val missing: List<String>) {
+data class PresetLoad(
+    val missing: List<String>,
+    val metronome: MetronomeSnapshot? = null,
+) {
     /** What didn't load, to tell; null if it all did. */
     val problem: String? get() = if (missing.isEmpty()) null else "missing: ${missing.joinToString()}"
 }
@@ -60,7 +63,7 @@ class PresetManager(private val engine: NativeEngine) {
      * Save the current chain state as a named preset.
      * @return true if saved successfully.
      */
-    fun savePreset(context: Context, name: String): Boolean {
+    fun savePreset(context: Context, name: String, metronome: MetronomeSnapshot): Boolean {
         val stateJson = engine.saveChainState()
         if (stateJson == null) {
             Log.e(TAG, "savePreset: nativeSaveChainState returned null")
@@ -68,7 +71,7 @@ class PresetManager(private val engine: NativeEngine) {
         }
 
         // Parse the native JSON and add metadata
-        val root = JSONObject(stateJson)
+        val root = metronome.attachTo(JSONObject(stateJson))
         root.put("presetName", name)
         root.put("timestamp", System.currentTimeMillis())
 
@@ -105,7 +108,7 @@ class PresetManager(private val engine: NativeEngine) {
      * Load a preset from a raw JSON string: clears the current rack, adds plugins by URI,
      * then restores their control port values and state properties. Plugins that can't
      * be added are skipped; the others still get their settings.
-     * @return how it loaded, or null if the JSON holds no plugins (the rack is left as it is).
+     * @return how it loaded, or null if the JSON has no plugins array (the rack is left as it is).
      */
     fun loadPresetFromJson(json: String): PresetLoad? {
         val root = JSONObject(json)
@@ -158,7 +161,7 @@ class PresetManager(private val engine: NativeEngine) {
         }
 
         Log.i(TAG, "loadPresetFromJson: restored, missing=$missing")
-        return PresetLoad(missing)
+        return PresetLoad(missing, MetronomeSnapshot.fromJson(root.optJSONObject("metronome")))
     }
 
     /** A plugin's name if the engine knows it, else the end of its URI. */

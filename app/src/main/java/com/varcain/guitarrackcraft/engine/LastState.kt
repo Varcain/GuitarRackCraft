@@ -81,6 +81,10 @@ object LastState {
     /** One save at a time. */
     val writeLock = Mutex()
 
+    // A replacement preset may already have updated preferences by the time
+    // we set aside the rack from the previous run.
+    private var startupMetronome: MetronomeSnapshot? = null
+
     @Volatile private var begun = false
     @Volatile private var startedFresh = false
     /** The preset the rack set aside on a fresh start is in, if it is. */
@@ -104,6 +108,7 @@ object LastState {
     fun begin(context: Context) {
         if (begun) return
         begun = true
+        startupMetronome = MetronomePreferences(context).read()
         (context.applicationContext as? Application)?.registerActivityLifecycleCallbacks(LeaveWatcher(context.applicationContext))
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val unfinished = prefs.getInt(KEY_UNFINISHED, 0)
@@ -129,7 +134,11 @@ object LastState {
         var name = "$base ($stamp)"
         var n = 2
         while (PresetManager.presetFile(context, name).exists()) name = "$base ($stamp, ${n++})"
-        PresetManager.presetFile(context, name).writeText(json)
+        val preset = runCatching {
+            startupMetronome?.attachTo(JSONObject(json))?.toString(2)
+        }.onFailure { Log.w(TAG, "Keeping original rack without metronome metadata", it) }
+            .getOrNull() ?: json
+        PresetManager.presetFile(context, name).writeText(preset)
         name
     }.onFailure { Log.e(TAG, "Keeping the rack as a preset failed", it) }.getOrNull()
 

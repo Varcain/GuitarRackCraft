@@ -61,23 +61,21 @@ object RecordingManager {
     /** The files of a recording being made. */
     data class Files(val timestamp: String, val raw: File, val processed: File)
 
-    fun startRecording(context: Context): Boolean = startRecordingFiles(context) != null
-
     /** Starts recording; returns its files, or null if it could not start. */
-    fun startRecordingFiles(context: Context): Files? {
+    fun startRecordingFiles(context: Context, metronome: MetronomeSnapshot): Files? {
         val engine = NativeEngine.getInstance()
         if (!engine.isEngineRunning()) return null
 
         val dir = recordingsDir(context)
         val ts = fileTimestampFormat.format(Date())
 
-        // Save sidecar preset if rack has plugins
+        // A dry recording still has a metronome preset.
         try {
             val stateJson = engine.saveChainState()
             if (stateJson != null) {
                 val root = JSONObject(stateJson)
-                val plugins = root.optJSONArray("plugins")
-                if (plugins != null && plugins.length() > 0) {
+                if (root.optJSONArray("plugins") != null) {
+                    metronome.attachTo(root)
                     File(dir, "Preset_$ts.json").writeText(root.toString(2))
                     Log.i(TAG, "startRecording: saved sidecar preset for $ts")
                 }

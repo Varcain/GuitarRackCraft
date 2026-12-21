@@ -17,8 +17,8 @@ It also includes **experimental** support for hosting Windows VST2/VST3 plugins 
 - Neural amp modeling (NAM, AIDA-X)
 - Play along with up to 8 tracks (backing tracks, guitar DIs, recordings): each played dry, as recorded or through the effects chain (reamping), with volume, pan, offset, loop and saved sessions; export the mix as WAV or FLAC
 - Audio recording (raw input + processed output)
-- Scrollable metronome with tap tempo, beat accents and independent volume. The click stays out of recordings and exports. Toggle **Show metronome** in the rack’s ⋮ menu.
-- Preset save/restore
+- Scrollable metronome with tap tempo, beat accents and independent volume. The click stays out of recordings and exports. Presets and app startup restore the tempo, meter, accents, volume, visibility and play state. Turning off **Show metronome** in the rack’s ⋮ menu stops it.
+- Named presets, recording presets (including dry takes) and recovery presets save the rack and metronome together.
 
 ## Requirements
 

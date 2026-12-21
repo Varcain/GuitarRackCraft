@@ -83,7 +83,6 @@ internal fun MetronomePanel(state: MetronomeState, engineRunning: Boolean) {
                     Slider(
                         value = state.volume.toFloat(),
                         onValueChange = { state.changeVolume(it.roundToInt()) },
-                        onValueChangeFinished = state::save,
                         valueRange = 0f..100f,
                         modifier = Modifier.weight(1f).semantics {
                             contentDescription = "Click volume"
@@ -162,7 +161,7 @@ private fun TempoControls(state: MetronomeState) {
     ) {
         FilledTonalIconButton(
             enabled = state.bpm > 30,
-            onClick = { state.changeTempo(state.bpm - 1); state.save() }
+            onClick = { state.changeTempo(state.bpm - 1) }
         ) { Icon(Icons.Default.Remove, "Decrease tempo") }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(state.bpm.toString(), style = MaterialTheme.typography.displayMedium)
@@ -171,13 +170,12 @@ private fun TempoControls(state: MetronomeState) {
         }
         FilledTonalIconButton(
             enabled = state.bpm < 240,
-            onClick = { state.changeTempo(state.bpm + 1); state.save() }
+            onClick = { state.changeTempo(state.bpm + 1) }
         ) { Icon(Icons.Default.Add, "Increase tempo") }
     }
     Slider(
         value = state.bpm.toFloat(),
         onValueChange = { state.changeTempo(it.roundToInt()) },
-        onValueChangeFinished = state::save,
         valueRange = 30f..240f,
         modifier = Modifier.semantics {
             contentDescription = "Tempo"
