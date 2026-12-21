@@ -140,7 +140,9 @@ class NativeEngine private constructor() {
      */
     external fun nativeSetUsbOutputGain(gain: Float)
 
-    external fun nativeSetMetronome(bpm: Int, beats: Int, accents: Int, volume: Int)
+    external fun nativeSetMetronome(bpm: Int, beats: Int, accents: Int, volume: Int, waiting: Boolean)
+    external fun nativeIsMetronomeWaiting(): Boolean
+    external fun nativeIsMetronomeFollowingTransport(): Boolean
     external fun nativeGetMetronomeBeat(): Int
 
     /**
@@ -446,7 +448,7 @@ class NativeEngine private constructor() {
 
     // --- Real-time recording ---
 
-    external fun nativeStartRecording(rawPath: String, processedPath: String): Boolean
+    external fun nativeStartRecording(rawPath: String, processedPath: String, awaitPlayback: Boolean): Boolean
     external fun nativeStopRecording()
     external fun nativeIsRecording(): Boolean
     external fun nativeGetRecordingDurationSec(): Double
@@ -476,6 +478,7 @@ class NativeEngine private constructor() {
     external fun nativeSessionSampleRate(): Float
     external fun nativeSetLiveMuted(muted: Boolean)
     external fun nativeGetTakeStartSec(): Double
+    external fun nativeGetRecordingPositionSec(): Double
     external fun nativeGetRoundTripLatencyMs(): Double
     external fun nativeSetChainBypass(bypass: Boolean)
 
@@ -590,7 +593,8 @@ class NativeEngine private constructor() {
     }
 
     // Recording wrappers
-    fun startRecording(rawPath: String, processedPath: String): Boolean = nativeStartRecording(rawPath, processedPath)
+    fun startRecording(rawPath: String, processedPath: String, awaitPlayback: Boolean = false): Boolean =
+        nativeStartRecording(rawPath, processedPath, awaitPlayback)
     fun stopRecording() = nativeStopRecording()
     fun isRecording(): Boolean = nativeIsRecording()
     fun getRecordingDurationSec(): Double = nativeGetRecordingDurationSec()

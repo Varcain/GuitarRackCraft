@@ -10,10 +10,21 @@ class MetronomeSnapshotTest {
     @Test
     fun dryRecordingRetainsMetronomeWithEmptyPluginList() {
         val snapshot = MetronomeSnapshot(bpm = 112, playing = true)
-        val rack = snapshot.attachTo(JSONObject("""{"plugins":[]}"""))
+        val rack = snapshot.forRecording().attachTo(JSONObject("""{"plugins":[]}"""))
         val saved = JSONObject(rack.toString())
         assertEquals(0, saved.getJSONArray("plugins").length())
-        assertEquals(snapshot, MetronomeSnapshot.fromJson(saved.getJSONObject("metronome")))
+        assertEquals(snapshot.copy(waiting = true), MetronomeSnapshot.fromJson(saved.getJSONObject("metronome")))
+    }
+
+    @Test
+    fun recordingPreservesArmedAndDisabledClickModes() {
+        for (snapshot in listOf(
+            MetronomeSnapshot(playing = true, waiting = true),
+            MetronomeSnapshot(),
+            MetronomeSnapshot(visible = false),
+        )) {
+            assertEquals(snapshot, MetronomeSnapshot.fromJson(snapshot.forRecording().toJson()))
+        }
     }
 
     @Test
@@ -28,6 +39,7 @@ class MetronomeSnapshotTest {
     @Test
     fun settingsSurviveJsonRoundTrip() {
         val snapshots = listOf(
+            MetronomeSnapshot(playing = true, waiting = true),
             MetronomeSnapshot(30, 2, 0, 0, visible = false, playing = false),
             MetronomeSnapshot(240, 6, 63, 100, visible = true, playing = true),
             // Changing meter preserves accent choices for temporarily unused beats.
@@ -37,6 +49,16 @@ class MetronomeSnapshotTest {
             val saved = snapshot.toJson().toString()
             assertEquals(snapshot, MetronomeSnapshot.fromJson(JSONObject(saved)))
         }
+    }
+
+    @Test
+    fun legacyAndDisabledPresetsNeverWait() {
+        val active = MetronomeSnapshot(playing = true)
+        val json = active.toJson()
+        json.remove("waiting")
+        assertEquals(active, MetronomeSnapshot.fromJson(json))
+        json.put("waiting", true).put("playing", false)
+        assertEquals(MetronomeSnapshot(), MetronomeSnapshot.fromJson(json))
     }
 
     @Test
@@ -66,6 +88,7 @@ class MetronomeSnapshotTest {
             "volume" to listOf(-1, 101, JSONObject.NULL),
             "visible" to listOf("true", 1),
             "playing" to listOf("false", 0),
+            "waiting" to listOf("false", 0, JSONObject.NULL),
         )
         for ((key, values) in invalid) {
             for (value in values) {

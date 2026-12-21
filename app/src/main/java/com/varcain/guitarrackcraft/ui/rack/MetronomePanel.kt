@@ -71,6 +71,18 @@ internal fun MetronomePanel(state: MetronomeState, engineRunning: Boolean) {
                     }
                 }
             }
+            if (state.waiting) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Waiting for Play or Record",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick = state::startNow, enabled = engineRunning) {
+                        Text("Start now")
+                    }
+                }
+            }
             if (expanded) {
                 TempoControls(state)
                 BeatAccents(state)
@@ -99,6 +111,15 @@ internal fun MetronomePanel(state: MetronomeState, engineRunning: Boolean) {
                         Icon(playIcon, null)
                         Spacer(Modifier.width(6.dp))
                         Text(action)
+                    }
+                }
+                if (!state.playing) {
+                    TextButton(
+                        onClick = state::waitForTransport,
+                        enabled = engineRunning,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Start with Play or Record")
                     }
                 }
                 Spacer(Modifier.height(6.dp))

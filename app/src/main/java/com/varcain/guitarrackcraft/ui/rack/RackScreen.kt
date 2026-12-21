@@ -722,6 +722,7 @@ fun RackScreen(
 
     if (showPlayback) {
         PlaybackSheet(
+            metronome = metronome.snapshot().takeIf { metronome.playing },
             viewModel = viewModel,
             snackbars = playbackSnackbars,
             onOpenRecordings = {

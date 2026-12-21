@@ -16,15 +16,20 @@ import kotlin.math.roundToInt
 class MetronomeState internal constructor(
     initial: MetronomeSnapshot,
     private val persist: (MetronomeSnapshot) -> Unit,
-    private val setClick: (Int, Int, Int, Int) -> Unit,
+    private val setClick: (Int, Int, Int, Int, Boolean) -> Unit,
+    private val isWaiting: () -> Boolean,
+    private val followsTransport: () -> Boolean,
+    private val readBeat: () -> Int,
 ) {
     constructor(context: Context) : this(MetronomePreferences(context))
 
     private constructor(prefs: MetronomePreferences) : this(
         prefs.read(), prefs::write, AudioEngine::setMetronome,
+        AudioEngine::isMetronomeWaiting, AudioEngine::isMetronomeFollowingTransport,
+        AudioEngine::getMetronomeBeat,
     )
 
-    private var settings by mutableStateOf(initial.copy(playing = initial.visible && initial.playing))
+    private var settings by mutableStateOf(initial.normalized())
     val visible get() = settings.visible
     val bpm get() = settings.bpm
     val beats get() = settings.beats
@@ -33,6 +38,8 @@ class MetronomeState internal constructor(
 
     private var engineReady by mutableStateOf(false)
     val playing get() = engineReady && settings.playing
+    private var silent by mutableStateOf(false)
+    val waiting get() = playing && silent
     var beat by mutableIntStateOf(-1)
         private set
 
@@ -40,15 +47,19 @@ class MetronomeState internal constructor(
 
     fun restore(snapshot: MetronomeSnapshot) {
         taps.clear()
+        refreshWaiting()
         update(snapshot)
     }
 
     fun onEngineStarted() {
+        silent = settings.waiting
         engineReady = true
         updateClick()
     }
 
     fun onEngineStopped() {
+        // The stream may have failed before the next UI poll.
+        if (playing) rememberTransportMode()
         engineReady = false
         beat = -1
     }
@@ -61,18 +72,52 @@ class MetronomeState internal constructor(
 
     fun stop() = update(settings.copy(playing = false))
 
+    fun waitForTransport() {
+        if (visible && engineReady && !playing) update(settings.copy(playing = true, waiting = true))
+    }
+
+    fun startNow() {
+        if (waiting) update(settings.copy(waiting = false))
+    }
+
     fun pollBeat() {
-        if (playing) beat = AudioEngine.getMetronomeBeat()
+        refreshWaiting()
+        if (playing && !waiting) beat = readBeat()
+    }
+
+    // Audio owns transport transitions. Reflect them without sending a command back.
+    fun refreshWaiting() {
+        if (!playing) return
+        rememberTransportMode()
+        val nowSilent = isWaiting()
+        if (nowSilent != silent) {
+            silent = nowSilent
+            beat = -1
+        }
+    }
+
+    private fun rememberTransportMode() {
+        val following = followsTransport()
+        if (following == settings.waiting) return
+        settings = settings.copy(waiting = following)
+        persist(settings)
     }
 
     private fun updateClick() {
-        if (!playing) beat = -1
-        if (engineReady) setClick(if (playing) bpm else 0, beats, accents, volume)
+        if (!playing || waiting) beat = -1
+        if (engineReady) setClick(if (playing) bpm else 0, beats, accents, volume, settings.waiting)
     }
 
     private fun update(next: MetronomeSnapshot) {
-        val value = if (next.visible) next else next.copy(playing = false)
+        val value = next.normalized()
         if (value == settings) return
+        // Native samples the requested mode only on enable, so ordinary edits
+        // cannot restart a click just silenced by a transport stop.
+        val modeChanged = value.waiting != settings.waiting
+        if (playing && value.playing && modeChanged) {
+            setClick(0, beats, accents, volume, false)
+        }
+        if (modeChanged || !playing) silent = value.waiting
         settings = value
         updateClick()
         persist(settings)
@@ -101,3 +146,6 @@ class MetronomeState internal constructor(
         }
     }
 }
+
+private fun MetronomeSnapshot.normalized() =
+    if (visible && playing) this else copy(playing = false, waiting = false)

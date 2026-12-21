@@ -150,6 +150,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.varcain.guitarrackcraft.engine.MetronomeSnapshot
 import com.varcain.guitarrackcraft.engine.PlaybackEngine
 import com.varcain.guitarrackcraft.engine.RecordingEntry
 import com.varcain.guitarrackcraft.engine.RecordingManager
@@ -344,6 +345,7 @@ fun MiniPlayer(controller: PlaybackController, onOpen: () -> Unit) {
 /** Tracks, their views and the transport, over the rack. */
 @Composable
 fun PlaybackSheet(
+    metronome: MetronomeSnapshot?,
     viewModel: RackViewModel,
     snackbars: PlaybackSnackbars,
     onOpenRecordings: () -> Unit,
@@ -473,6 +475,7 @@ fun PlaybackSheet(
                         onOptions = { optionsSlot = it },
                     )
                     PlaybackView.TIMELINE -> TimelineView(
+                        metronome = metronome,
                         controller = controller, tracks = tracks, solo = solo, take = take,
                         onOptions = { optionsSlot = it },
                     )

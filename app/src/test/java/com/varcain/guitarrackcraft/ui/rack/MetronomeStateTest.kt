@@ -11,11 +11,132 @@ class MetronomeStateTest {
     private var saved = MetronomeSnapshot()
     private val clicks = mutableListOf<List<Int>>()
 
+    private var nativeWaiting = false
+    private var nativeFollowing = false
+
     private fun createState() = MetronomeState(
         initial = saved,
         persist = { saved = it },
-        setClick = { bpm, beats, accents, volume -> clicks.add(listOf(bpm, beats, accents, volume)) },
+        setClick = { bpm, beats, accents, volume, waiting ->
+            if (bpm == 0 || (clicks.lastOrNull()?.first() ?: 0) == 0) {
+                nativeWaiting = waiting
+                nativeFollowing = waiting
+            }
+            clicks.add(listOf(bpm, beats, accents, volume))
+        },
+        isWaiting = { nativeWaiting },
+        followsTransport = { nativeFollowing },
+        readBeat = { 2 },
     )
+
+    @Test
+    fun transportTransitionsUpdateBeatAndSaveWithoutReconfiguringAudio() {
+        val state = createState()
+        state.onEngineStarted()
+        state.togglePlay()
+        state.pollBeat()
+        assertEquals(2, state.beat)
+        val initialCalls = clicks.size
+        nativeFollowing = true
+        nativeWaiting = true
+        state.pollBeat()
+        assertTrue(state.waiting)
+        assertTrue(saved.waiting)
+        assertTrue(saved.playing)
+        assertEquals(-1, state.beat)
+        nativeWaiting = false
+        state.pollBeat()
+        assertFalse(state.waiting)
+        assertTrue(saved.waiting)
+        assertEquals(2, state.beat)
+        assertEquals(initialCalls, clicks.size)
+    }
+
+    @Test
+    fun activeTransportStaysAudibleOnEditButRestoresSilently() {
+        val state = createState()
+        state.onEngineStarted()
+        state.togglePlay()
+        nativeFollowing = true
+        state.pollBeat()
+        state.changeTempo(122)
+        assertFalse(state.waiting)
+        assertEquals(2, state.beat)
+        assertTrue(state.snapshot().waiting)
+        assertTrue(saved.waiting)
+        state.onEngineStopped()
+        clicks.clear()
+        val recreated = createState()
+        recreated.onEngineStarted()
+        assertTrue(recreated.playing)
+        assertTrue(recreated.waiting)
+        assertTrue(nativeWaiting)
+    }
+
+    @Test
+    fun engineFailureBeforePollStillRearmsActiveTransport() {
+        val state = createState()
+        state.onEngineStarted()
+        state.togglePlay()
+        nativeFollowing = true
+        state.onEngineStopped()
+        assertTrue(saved.playing)
+        assertTrue(saved.waiting)
+        clicks.clear()
+        state.onEngineStarted()
+        assertTrue(state.waiting)
+        assertTrue(nativeWaiting)
+        state.startNow()
+        assertFalse(saved.waiting)
+        assertFalse(nativeWaiting)
+    }
+
+    @Test
+    fun armSilentlyWithoutStartingStandaloneClick() {
+        val state = createState()
+        state.waitForTransport()
+        assertFalse(saved.playing)
+        state.onEngineStarted()
+        state.waitForTransport()
+        assertTrue(saved.waiting)
+        assertTrue(nativeWaiting)
+        assertEquals(listOf(0, 96), clicks.map { it.first() })
+        state.toggleVisibility()
+        state.waitForTransport()
+        assertFalse(saved.playing)
+    }
+
+    @Test
+    fun waitingSurvivesRecreationAndEditsUntilManualStart() {
+        saved = MetronomeSnapshot(playing = true, waiting = true)
+        val state = createState()
+        state.onEngineStarted()
+        assertTrue(nativeWaiting)
+        state.changeTempo(120)
+        state.changeVolume(88)
+        assertTrue(nativeWaiting)
+        assertTrue(saved.waiting)
+        state.startNow()
+        assertFalse(nativeWaiting)
+        assertFalse(saved.waiting)
+        assertEquals(listOf(120, 4, 1, 88), clicks.last())
+    }
+
+    @Test
+    fun waitingCanBeDisabledOrHidden() {
+        for (hide in listOf(false, true)) {
+            val state = createState()
+            state.onEngineStarted()
+            state.togglePlay()
+            state.restore(MetronomeSnapshot(playing = true, waiting = true))
+            assertTrue(nativeWaiting)
+            if (hide) state.toggleVisibility() else state.togglePlay()
+            assertFalse(state.playing)
+            assertFalse(saved.waiting)
+            assertFalse(saved.playing)
+            assertEquals(0, clicks.last().first())
+        }
+    }
 
     @Test
     fun recreatedStateWaitsForEngineBeforePlayingSavedSettings() {

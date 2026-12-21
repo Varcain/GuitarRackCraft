@@ -78,9 +78,14 @@ public:
         bool active = false;       // false: nothing written, the session is silent
         bool direct = false;       // a track wrote to the direct mix
         bool rack = false;         // a track wrote to the rack input
+        bool playPending = false;  // recording opened before its Play command
         bool playing = false;      // the transport is running
         bool rackLeaving = false;  // a track still fades out of the rack input (tone change, removal)
         int64_t startFrame = -1;   // timeline frame of the block's first frame
+        int32_t playingFrames = 0; // excludes pause fades and silence after the end
+        int64_t endFrame = 0;      // position after the last rendered frame
+        int64_t loopStart = 0;
+        int64_t loopEnd = 0;       // exclusive, zero when not looping
     };
 
     PlaybackSession() = default;
@@ -124,6 +129,10 @@ public:
      * out; they only sound live.
      */
     void renderMix(int64_t startFrame, float* interleavedLR, int32_t numFrames) const;
+
+    /** A take opens the recorder before requesting Play. Play or Pause
+     * resolves the pending request even if no audio can be rendered. */
+    void expectPlay(bool pending) { playPending_.store(pending); }
 
     /** Starts the transport; from the start when it had played to the end. */
     void play();
@@ -183,6 +192,7 @@ private:
     std::atomic<uint32_t> renderEpoch_{0};  // odd while render() runs (see waitForRender)
     std::atomic<float> sampleRate_{48000.0f};
     std::atomic<int64_t> length_{0};
+    std::atomic<bool> playPending_{false};
     std::atomic<bool> playing_{false};
     std::atomic<bool> loopEnabled_{false};
     std::atomic<int64_t> loopStart_{0};

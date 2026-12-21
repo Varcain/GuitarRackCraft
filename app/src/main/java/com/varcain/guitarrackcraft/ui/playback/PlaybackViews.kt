@@ -103,6 +103,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.varcain.guitarrackcraft.engine.MetronomeSnapshot
 import com.varcain.guitarrackcraft.engine.PlaybackEngine
 import com.varcain.guitarrackcraft.playback.PlaybackController
 import com.varcain.guitarrackcraft.playback.SessionTrack
@@ -231,6 +232,7 @@ private fun rulerLabel(sec: Double, step: Double): String {
  */
 @Composable
 internal fun TimelineView(
+    metronome: MetronomeSnapshot?,
     controller: PlaybackController,
     tracks: List<SessionTrack>,
     solo: Int?,
@@ -261,7 +263,31 @@ internal fun TimelineView(
         return if (abs(raw) * pps <= snapPx) 0.0 else max(raw, 0.05 - t.durationSec)
     }
 
-    fun maxScroll() = max(0f, ((lengthSec + 4.0) * pps).toFloat() - widthPx)
+    // The recording clock keeps running past the backing and remembers seeks and loops.
+    var takeStart by remember(take) { mutableDoubleStateOf(Double.NaN) }
+    var recordingPosition by remember(take) { mutableDoubleStateOf(Double.NaN) }
+    LaunchedEffect(take) {
+        while (take != null) {
+            // Starting playback mid-take can replace the provisional zero origin.
+            takeStart = PlaybackEngine.takeStartSec()
+            recordingPosition = PlaybackEngine.recordingPositionSec()
+            delay(33)
+        }
+    }
+    val positionState = remember(take) {
+        derivedStateOf {
+            val t = transportState.value
+            timelinePositionSec(t.positionSec, t.playing, recordingPosition)
+        }
+    }
+
+    val positionSec by positionState
+    val takePosition by rememberUpdatedState(positionState.takeIf { take != null })
+    fun maxScroll(): Float {
+        val sessionEnd = ((lengthSec + 4.0) * pps).toFloat() - widthPx
+        // Leave room ahead of a growing take so following can advance a page at a time.
+        return max(sessionEnd, ((takePosition?.value ?: 0.0) * pps).toFloat())
+    }
     fun clampScroll(x: Float) = x.coerceIn(0f, maxScroll())
     fun zoomAround(px: Float, factor: Float) {
         if (pps <= 0f) return
@@ -278,32 +304,22 @@ internal fun TimelineView(
     // Keep the playhead in view while playing. Scrolled or zoomed by hand,
     // the timeline stays put until play starts, a tap seeks, or it is left
     // alone a while (a moment, with the playhead in view)
-    LaunchedEffect(Unit) {
+    LaunchedEffect(take) {
         var wasPlaying = false
-        snapshotFlow { transportState.value }.collect { t ->
-            if (t.playing && !wasPlaying) followPausedAt = 0L
-            wasPlaying = t.playing
-            if (t.playing && drag == null && widthPx > 0f && pps > 0f) {
-                val x = (t.positionSec * pps).toFloat() - scrollX
+        snapshotFlow { (take != null || transportState.value.playing) to positionSec }.collect { (active, pos) ->
+            if (active && !wasPlaying) followPausedAt = 0L
+            wasPlaying = active
+            if (active && drag == null && widthPx > 0f && pps > 0f) {
+                val x = (pos * pps).toFloat() - scrollX
                 val inView = x >= 0f && x <= widthPx * 0.92f
                 if (followPausedAt != 0L) {
                     val idle = SystemClock.uptimeMillis() - followPausedAt
                     if (idle > FOLLOW_RESUME_MS || (inView && idle > FOLLOW_SETTLE_MS)) followPausedAt = 0L
                 }
-                if (!inView && followPausedAt == 0L) scrollX = clampScroll((t.positionSec * pps).toFloat() - widthPx * 0.08f)
+                if (!inView && followPausedAt == 0L) scrollX = clampScroll((pos * pps).toFloat() - widthPx * 0.08f)
             }
         }
     }
-    // Where the take being recorded starts, once the transport plays
-    var takeStart by remember { mutableDoubleStateOf(Double.NaN) }
-    LaunchedEffect(take) {
-        takeStart = Double.NaN
-        while (take != null && takeStart.isNaN()) {
-            takeStart = PlaybackEngine.takeStartSec()
-            delay(100)
-        }
-    }
-
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = TextStyle(fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
@@ -314,6 +330,15 @@ internal fun TimelineView(
     val playheadColor = MaterialTheme.colorScheme.onSurface
 
     fun step(): Double = RULER_STEPS.firstOrNull { it * pps >= with(density) { 56.dp.toPx() } } ?: RULER_STEPS.last()
+    fun DrawScope.drawBeatGrid(ruler: Boolean) {
+        val click = metronome ?: return
+        val barColor = primary.copy(alpha = if (ruler) 0.8f else 0.24f)
+        val beatColor = gridColor.copy(alpha = if (ruler) 0.4f else 0.1f)
+        forEachBeatMark(click.bpm, click.beats, pps, scrollX, size.width, 10.dp.toPx()) { x, bar ->
+            val top = if (ruler) size.height - (if (bar) 11.dp else 6.dp).toPx() else 0f
+            drawLine(if (bar) barColor else beatColor, Offset(x, top), Offset(x, size.height), 1.dp.toPx())
+        }
+    }
     /** The loop range shown: being dragged, else set; start first. */
     fun loopRange(): Pair<Double, Double>? =
         (loopDrag ?: if (loop.hasRange) loop.startSec to loop.endSec else null)?.let { (a, b) -> min(a, b) to max(a, b) }
@@ -384,17 +409,20 @@ internal fun TimelineView(
             ) {
                 if (pps <= 0f) return@Canvas
                 drawLoop(0f, size.height, primary.copy(alpha = if (loop.enabled) 0.3f else 0.12f))
+                drawBeatGrid(ruler = true)
                 val st = step()
                 var t = (scrollX / pps / st).toInt() * st
                 while ((t * pps).toFloat() - scrollX < size.width) {
                     val x = (t * pps).toFloat() - scrollX
                     if (x >= 0f) {
-                        drawLine(gridColor.copy(alpha = 0.4f), Offset(x, size.height * 0.55f), Offset(x, size.height), 1.dp.toPx())
+                        if (metronome == null) {
+                            drawLine(gridColor.copy(alpha = 0.4f), Offset(x, size.height * 0.55f), Offset(x, size.height), 1.dp.toPx())
+                        }
                         drawText(textMeasurer.measure(rulerLabel(t, st), labelStyle), topLeft = Offset(x + 3.dp.toPx(), 2.dp.toPx()))
                     }
                     t += st
                 }
-                val px = (transportState.value.positionSec * pps).toFloat() - scrollX
+                val px = (positionSec * pps).toFloat() - scrollX
                 if (px in 0f..size.width) {
                     val tri = Path().apply {
                         moveTo(px - 6.dp.toPx(), size.height - 9.dp.toPx())
@@ -517,12 +545,16 @@ internal fun TimelineView(
                     Canvas(Modifier.fillMaxSize()) {
                         if (pps <= 0f) return@Canvas
                         drawLoop(0f, size.height, loopShade)
-                        val st = step()
-                        var g = (scrollX / pps / st).toInt() * st
-                        while ((g * pps).toFloat() - scrollX < size.width) {
-                            val x = (g * pps).toFloat() - scrollX
-                            if (x >= 0f) drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), 1f)
-                            g += st
+                        if (metronome != null) {
+                            drawBeatGrid(ruler = false)
+                        } else {
+                            val st = step()
+                            var g = (scrollX / pps / st).toInt() * st
+                            while ((g * pps).toFloat() - scrollX < size.width) {
+                                val x = (g * pps).toFloat() - scrollX
+                                if (x >= 0f) drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), 1f)
+                                g += st
+                            }
                         }
                         loopRange()?.let { (a, b) ->
                             val edgeColor = primary.copy(alpha = if (loop.enabled || loopDrag != null) 0.6f else 0.25f)
@@ -549,15 +581,6 @@ internal fun TimelineView(
                                 )
                             }
                         }
-                        if (take != null) {
-                            val top = tracks.size * laneHpx
-                            val pos = transportState.value.positionSec
-                            val start = if (takeStart.isNaN()) pos else takeStart
-                            val x0 = (start * pps).toFloat() - scrollX
-                            val x1 = (pos * pps).toFloat() - scrollX
-                            drawRoundRect(RecordRed.copy(alpha = 0.3f), Offset(x0, top + 6.dp.toPx()),
-                                Size(max(x1 - x0, 2f), laneHpx - 12.dp.toPx()), CornerRadius(4.dp.toPx()))
-                        }
                         // Edge times while the loop is set or resized
                         if (loopDrag != null) loopRange()?.let { (a, b) ->
                             val style = labelStyle.copy(color = primary)
@@ -568,10 +591,19 @@ internal fun TimelineView(
                             drawText(endLabel, topLeft = Offset((b * pps).toFloat() - scrollX - endLabel.size.width - 4.dp.toPx(), y))
                         }
                     }
-                    // The playhead, drawn alone as it moves
+                    // Keep moving graphics separate from waveforms and the grid.
                     Canvas(Modifier.fillMaxSize()) {
                         if (pps <= 0f) return@Canvas
-                        val x = (transportState.value.positionSec * pps).toFloat() - scrollX
+                        if (take != null) {
+                            val top = tracks.size * laneHpx
+                            val pos = positionSec
+                            val start = if (takeStart.isNaN()) 0.0 else takeStart
+                            val x0 = (start * pps).toFloat() - scrollX
+                            val x1 = (pos * pps).toFloat() - scrollX
+                            drawRoundRect(RecordRed.copy(alpha = 0.3f), Offset(x0, top + 6.dp.toPx()),
+                                Size(max(x1 - x0, 2f), laneHpx - 12.dp.toPx()), CornerRadius(4.dp.toPx()))
+                        }
+                        val x = (positionSec * pps).toFloat() - scrollX
                         if (x in 0f..size.width) drawLine(playheadColor, Offset(x, 0f), Offset(x, size.height), 1.5.dp.toPx())
                     }
                 }

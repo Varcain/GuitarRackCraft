@@ -442,10 +442,20 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetUsbOutputGain(JNIE
 
 JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetMetronome(
-        JNIEnv*, jobject, jint bpm, jint beats, jint accents, jint volume) {
+        JNIEnv*, jobject, jint bpm, jint beats, jint accents, jint volume, jboolean waiting) {
     if (g_ctx && g_ctx->audioEngine) {
-        g_ctx->audioEngine->getMetronome().set(bpm, beats, accents, volume);
+        g_ctx->audioEngine->getMetronome().set(bpm, beats, accents, volume, waiting == JNI_TRUE);
     }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeIsMetronomeWaiting(JNIEnv*, jobject) {
+    return g_ctx && g_ctx->audioEngine && g_ctx->audioEngine->getMetronome().waiting();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeIsMetronomeFollowingTransport(JNIEnv*, jobject) {
+    return g_ctx && g_ctx->audioEngine && g_ctx->audioEngine->getMetronome().followsTransport();
 }
 
 JNIEXPORT jint JNICALL
@@ -1391,7 +1401,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeRespondVstFilePicker(
 // --- Real-time recording ---
 
 JNIEXPORT jboolean JNICALL
-Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStartRecording(JNIEnv* env, jobject thiz, jstring rawPath, jstring processedPath) {
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStartRecording(JNIEnv* env, jobject thiz, jstring rawPath, jstring processedPath, jboolean awaitPlayback) {
     if (!g_ctx || !g_ctx->audioEngine) {
         return JNI_FALSE;
     }
@@ -1405,7 +1415,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStartRecording(JNIEnv
         if (procStr) env->ReleaseStringUTFChars(processedPath, procStr);
         return JNI_FALSE;
     }
-    bool result = g_ctx->audioEngine->startRecording(std::string(rawStr), std::string(procStr));
+    bool result = g_ctx->audioEngine->startRecording(std::string(rawStr), std::string(procStr), awaitPlayback == JNI_TRUE);
     env->ReleaseStringUTFChars(rawPath, rawStr);
     env->ReleaseStringUTFChars(processedPath, procStr);
     return result ? JNI_TRUE : JNI_FALSE;
@@ -1424,6 +1434,11 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeIsRecording(JNIEnv* e
         return JNI_FALSE;
     }
     return g_ctx->audioEngine->getRecorder().isRecording() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetRecordingPositionSec(JNIEnv*, jobject) {
+    return g_ctx && g_ctx->audioEngine ? g_ctx->audioEngine->getRecordingPositionSec() : NAN;
 }
 
 JNIEXPORT jdouble JNICALL

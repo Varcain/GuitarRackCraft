@@ -62,7 +62,11 @@ object RecordingManager {
     data class Files(val timestamp: String, val raw: File, val processed: File)
 
     /** Starts recording; returns its files, or null if it could not start. */
-    fun startRecordingFiles(context: Context, metronome: MetronomeSnapshot): Files? {
+    fun startRecordingFiles(
+        context: Context,
+        metronome: MetronomeSnapshot,
+        withBackingTracks: Boolean = false,
+    ): Files? {
         val engine = NativeEngine.getInstance()
         if (!engine.isEngineRunning()) return null
 
@@ -75,7 +79,7 @@ object RecordingManager {
             if (stateJson != null) {
                 val root = JSONObject(stateJson)
                 if (root.optJSONArray("plugins") != null) {
-                    metronome.attachTo(root)
+                    metronome.forRecording().attachTo(root)
                     File(dir, "Preset_$ts.json").writeText(root.toString(2))
                     Log.i(TAG, "startRecording: saved sidecar preset for $ts")
                 }
@@ -86,7 +90,11 @@ object RecordingManager {
 
         val raw = File(dir, "Raw_$ts.wav")
         val processed = File(dir, "Processed_$ts.wav")
-        return if (engine.startRecording(raw.absolutePath, processed.absolutePath)) Files(ts, raw, processed) else null
+        // Playback may have ended while saving the sidecar. Check immediately
+        // before recording so a take can wait for its first playback frame.
+        val awaitPlayback = withBackingTracks && !PlaybackEngine.isPlaying()
+        if (!engine.startRecording(raw.absolutePath, processed.absolutePath, awaitPlayback)) return null
+        return Files(ts, raw, processed)
     }
 
     /** A recording's files, if its raw file is there. */

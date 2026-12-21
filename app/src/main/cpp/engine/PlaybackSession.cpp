@@ -271,18 +271,21 @@ void PlaybackSession::renderMix(int64_t startFrame, float* out, int32_t numFrame
 
 void PlaybackSession::play() {
     const int64_t length = length_.load();
-    if (length <= 0) return;
-    const bool loop = loopEnabled_.load() && loopEnd_.load() > loopStart_.load();
-    if (!loop && positionFrames() >= length) seek(0);
-    playing_.store(true);
+    if (length > 0) {
+        const bool loop = loopEnabled_.load() && loopEnd_.load() > loopStart_.load();
+        if (!loop && positionFrames() >= length) seek(0);
+        playing_.store(true);
+    }
+    playPending_.store(false);
 }
 
 void PlaybackSession::pause() {
     playing_.store(false);
+    playPending_.store(false);
 }
 
 void PlaybackSession::stop() {
-    playing_.store(false);
+    pause();
     stopRequest_.store(true);
     for (Slot& s : slots_) s.sounding.store(false);
 }
@@ -389,6 +392,7 @@ PlaybackSession::Block PlaybackSession::renderBlock(float* directL, float* direc
 
     // Playing is read before the seek, so play() seeking back to the start
     // is never missed (it seeks first).
+    block.playPending = playPending_.load();
     const bool playing = playing_.load();
     const int64_t seekTo = seekRequest_.exchange(-1);
     const int64_t length = length_.load();
@@ -445,6 +449,10 @@ PlaybackSession::Block PlaybackSession::renderBlock(float* directL, float* direc
     std::memset(directR, 0, sizeof(float) * static_cast<size_t>(numFrames));
     std::memset(rackMono, 0, sizeof(float) * static_cast<size_t>(numFrames));
 
+    if (loop) {
+        block.loopStart = loopStart;
+        block.loopEnd = loopEnd;
+    }
     bool ended = false;
     for (int32_t i = 0; i < numFrames; ++i) {
         if (loop && pos_ >= loopEnd) {
@@ -458,6 +466,7 @@ PlaybackSession::Block PlaybackSession::renderBlock(float* directL, float* direc
             break;
         }
         if (playing) {
+            block.playingFrames = i + 1;
             level_ = std::min(fadeFrames, level_ + 1);
         } else if (--level_ <= 0) {
             level_ = 0;
@@ -527,6 +536,7 @@ PlaybackSession::Block PlaybackSession::renderBlock(float* directL, float* direc
     }
     for (Slot& s : slots_) s.sounding.store(s.live && level_ > 0);
     position_.store(pos_);
+    block.endFrame = pos_;
     block.active = true;
     block.playing = playing && !ended;
     return block;

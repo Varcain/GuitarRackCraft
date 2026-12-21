@@ -362,18 +362,30 @@ float AudioEngine::loadSessionTrack(int slot, const std::string& sourcePath,
     return session_.setTrack(slot, std::move(source), std::move(recorded), tone, gain, pan, offset) ? rate : 0.0f;
 }
 
-bool AudioEngine::startRecording(const std::string& rawPath, const std::string& processedPath) {
+bool AudioEngine::startRecording(const std::string& rawPath, const std::string& processedPath,
+                                 bool awaitPlayback) {
+    session_.expectPlay(awaitPlayback);
     recordMix_.store(false);
+    recordingPosition_.store(-1);
     takeStartFrame_.store(kNoTakeStart);
     takeArmed_.store(true);
     return recorder_.startRecording(rawPath, processedPath, sampleRate_);
 }
 
 bool AudioEngine::startMixRecording(const std::string& rawPath, const std::string& mixPath) {
+    session_.expectPlay(true);
     recordMix_.store(true);
+    recordingPosition_.store(-1);
     takeStartFrame_.store(kNoTakeStart);
     takeArmed_.store(true);
     return recorder_.startRecording(rawPath, mixPath, sampleRate_);
+}
+
+double AudioEngine::getRecordingPositionSec() const {
+    const int64_t frame = recordingPosition_.load(std::memory_order_relaxed);
+    const float rate = session_.sampleRate();
+    return recorder_.isRecording() && frame >= 0 && rate > 0.0f
+        ? static_cast<double>(frame) / rate : std::numeric_limits<double>::quiet_NaN();
 }
 
 double AudioEngine::getTakeStartSec() const {
@@ -528,9 +540,11 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     // recorded gets the output with the direct tracks, below.
     if (takeSettling_ && !session.rackLeaving) takeSettling_ = false;
     const bool feeding = recording && !takeSettling_;
+    const bool settling = recording && takeSettling_;
+    const int64_t takeFrame = feeding ? takeFramesFed_ : -1;
     const bool recordMix = recordMix_.load(std::memory_order_relaxed);
     if (feeding) {
-        if (!takeAnchored_ && session.playing && session.startFrame >= 0) {
+        if (!takeAnchored_ && session.playingFrames > 0) {
             // Frames fed before the transport started were played over its start
             takeStartFrame_.store(session.startFrame - takeFramesFed_);
             takeAnchored_ = true;
@@ -548,7 +562,15 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     if (feeding && recordMix) recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
 
     // Monitor only, after both the guitar and mix recording taps.
-    metronome_.mix(outLeft, outRight, numFrames, sampleRate_);
+    const auto monitor = metronome_.mix(outLeft, outRight, numFrames, sampleRate_,
+                                        session, takeFrame, settling);
+    if (recording) recordingPosition_.store(monitor.recordingPosition, std::memory_order_relaxed);
+    // A first take played to the click has a timing reference too. Keep
+    // this provisional so later playback can still anchor the take.
+    if (monitor.standaloneClick && !recordMix && !takeAnchored_ &&
+        takeStartFrame_.load(std::memory_order_relaxed) == kNoTakeStart) {
+        takeStartFrame_.store(0);
+    }
 
     // Output peak metering
     float outputPeak = 0.0f;

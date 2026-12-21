@@ -6,27 +6,94 @@
 
 namespace guitarrackcraft {
 
-void Metronome::set(int bpm, int beats, int accents, int volume) {
+void Metronome::set(int bpm, int beats, int accents, int volume, bool waiting) {
     auto next = settings_.load(std::memory_order_relaxed);
     // Detect a stop and restart even when both occurred between callbacks.
-    if (bpm > 0 && !next.bpm) ++next.start;
+    if (bpm > 0 && !next.bpm) next.start = ((next.start + 2u) & ~1u) | unsigned(waiting);
     next.bpm = bpm > 0 ? std::clamp(bpm, 30, 240) : 0;
     next.beats = std::clamp(beats, 2, 6);
     next.accents = accents;
     next.volume = std::clamp(volume, 0, 100);
     settings_.store(next, std::memory_order_relaxed);
-    if (!next.bpm) beat_.store(-1, std::memory_order_relaxed);
 }
 
-void Metronome::mix(float* left, float* right, int frames, float sampleRate) {
+int Metronome::beat() const {
     const auto s = settings_.load(std::memory_order_relaxed);
-    if (!s.bpm || sampleRate <= 0) return;
+    const auto status = status_.load(std::memory_order_relaxed);
+    return s.bpm && status.start == s.start ? status.beat : -1;
+}
 
-    // Accumulate BPM units per frame, retaining the fractional beat across
-    // callback boundaries and tempo changes, even for non-integral periods.
-    const double period = 60.0 * sampleRate;
-    if (s.start != lastStart_ || current_ >= s.beats) {
+bool Metronome::waiting() const {
+    const auto s = settings_.load(std::memory_order_relaxed);
+    const auto status = status_.load(std::memory_order_relaxed);
+    return s.bpm && (status.start == s.start ? status.beat < 0 : (s.start & 1u));
+}
+
+bool Metronome::followsTransport() const {
+    const auto s = settings_.load(std::memory_order_relaxed);
+    const auto status = status_.load(std::memory_order_relaxed);
+    return status.start == s.start ? status.followsTransport : (s.start & 1u);
+}
+
+Metronome::MixResult Metronome::mix(float* left, float* right, int frames, float sampleRate,
+                                   const PlaybackSession::Block& playback, int64_t takeFrame, bool settling) {
+    // Keep the take aligned even if the click is enabled after playback
+    // ended. Continue from the last rendered position after seeks or loops.
+    const int played = playback.playingFrames;
+    if (takeFrame == 0) takeOffset_ = 0;
+    if (takeFrame >= 0 && played > 0) {
+        takeOffset_ = playback.endFrame - played - takeFrame;
+    }
+
+    const bool awaitingPlayback = settling || (takeFrame >= 0 && playback.playPending);
+    if (awaitingPlayback && !played) takeFrame = -1;
+    const int64_t takeEnd = takeFrame >= 0 ? takeFrame + takeOffset_ + frames : -1;
+    const auto s = settings_.load(std::memory_order_relaxed);
+    if (!s.bpm || sampleRate <= 0) return {takeEnd, false};
+    if (lastStart_ != s.start) {
         lastStart_ = s.start;
+        followTransport_ = s.start & 1u;
+        current_ = -1;
+    }
+    if (played || takeFrame >= 0 || awaitingPlayback) followTransport_ = true;
+    if (!followTransport_) {
+        render(left, right, frames, sampleRate, s, -1);
+    } else {
+        int64_t pos = playback.startFrame;
+        for (int i = 0; i < played;) {
+            int count = played - i;
+            if (playback.loopEnd) {
+                count = std::min<int64_t>(count, playback.loopEnd - pos);
+            }
+            render(left + i, right + i, count, sampleRate, s, pos);
+            i += count;
+            pos = playback.loopStart;
+        }
+        if (takeFrame >= 0 && frames > played) {
+            render(left + played, right + played, frames - played, sampleRate, s,
+                   takeFrame + takeOffset_ + played);
+        } else if (takeFrame < 0 && !playback.playing) {
+            current_ = -1;
+        }
+    }
+    status_.store({s.start, static_cast<int16_t>(current_), followTransport_, 0},
+                  std::memory_order_relaxed);
+    return {takeEnd, takeFrame >= 0 && !played && s.volume > 0};
+}
+
+void Metronome::render(float* left, float* right, int frames, float sampleRate,
+                       const Settings& s, int64_t timelineFrame) {
+    const double period = 60.0 * sampleRate;
+    if (timelineFrame >= 0) {
+        // Reconstruct the exact beat and click envelope on the timeline.
+        // Beat n starts at ceil(n * period / bpm), even after a jump.
+        const double units = static_cast<double>(timelineFrame) * s.bpm;
+        current_ = static_cast<int64_t>(units / period) % s.beats;
+        phase_ = std::fmod(units, period);
+        clickFrame_ = static_cast<int>(phase_ / s.bpm);
+        accented_ = (s.accents & (1 << current_)) != 0;
+    } else if (current_ < 0 || current_ >= s.beats) {
+        // Free running preserves fractional phase across tempo edits.
         current_ = -1;
         phase_ = period;
     }
@@ -35,7 +102,6 @@ void Metronome::mix(float* left, float* right, int frames, float sampleRate) {
         if (phase_ >= period) {
             phase_ -= period;
             current_ = (current_ + 1) % s.beats;
-            beat_.store(current_, std::memory_order_relaxed);
             accented_ = (s.accents & (1 << current_)) != 0;
             clickFrame_ = 0;
         }

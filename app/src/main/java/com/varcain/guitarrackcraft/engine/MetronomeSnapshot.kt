@@ -10,8 +10,14 @@ data class MetronomeSnapshot(
     val accents: Int = 1,
     val volume: Int = 50,
     val visible: Boolean = true,
+    /** Enabled, including while silently waiting for Play or Record. */
     val playing: Boolean = false,
+    /** Wait for transport on restore, even if the click was audible during playback. */
+    val waiting: Boolean = false,
 ) {
+    /** Record takes over an enabled click even when it started as standalone practice. */
+    fun forRecording() = copy(waiting = visible && playing)
+
     fun attachTo(rack: JSONObject): JSONObject = rack.put("metronome", toJson())
 
     fun toJson(): JSONObject = JSONObject()
@@ -21,6 +27,7 @@ data class MetronomeSnapshot(
         .put("volume", volume)
         .put("visible", visible)
         .put("playing", visible && playing)
+        .put("waiting", visible && playing && waiting)
 
     companion object {
         /** Ignore incomplete or invalid metadata without rejecting the rack. */
@@ -28,6 +35,11 @@ data class MetronomeSnapshot(
             if (json == null) return null
             val visible = json.opt("visible") as? Boolean ?: return null
             val playing = json.opt("playing") as? Boolean ?: return null
+            val waiting = when (val value = json.opt("waiting")) {
+                null -> false // Presets saved before transport sync.
+                is Boolean -> value
+                else -> return null
+            }
             return MetronomeSnapshot(
                 bpm = json.intIn("bpm", 30..240) ?: return null,
                 beats = json.intIn("beats", 2..6) ?: return null,
@@ -36,6 +48,7 @@ data class MetronomeSnapshot(
                 volume = json.intIn("volume", 0..100) ?: return null,
                 visible = visible,
                 playing = visible && playing,
+                waiting = visible && playing && waiting,
             )
         }
 

@@ -180,7 +180,8 @@ public:
      * of it (processed, stereo), before the session's direct tracks are mixed
      * in: a take of the guitar alone.
      */
-    bool startRecording(const std::string& rawPath, const std::string& processedPath);
+    bool startRecording(const std::string& rawPath, const std::string& processedPath,
+                        bool awaitPlayback = false);
 
     /**
      * Starts recording the whole output, the session's direct tracks mixed
@@ -190,10 +191,11 @@ public:
 
     /**
      * Timeline position (seconds) the recording in progress starts at:
-     * before 0 when started just before the transport at 0. NaN while the
-     * session's transport has not run during it.
+     * before 0 when started just before the transport at 0. A standalone
+     * click anchors at zero. NaN without playback or an audible click.
      */
     double getTakeStartSec() const;
+    double getRecordingPositionSec() const;
 
     /** Input plus output latency, to place a take where it was played. */
     double getRoundTripLatencyMs() const;
@@ -298,6 +300,7 @@ private:
     static constexpr int64_t kNoTakeStart = std::numeric_limits<int64_t>::min();
     std::atomic<bool> takeArmed_{false};       // set when recording starts
     std::atomic<int64_t> takeStartFrame_{kNoTakeStart};
+    std::atomic<int64_t> recordingPosition_{-1};
     std::atomic<bool> recordMix_{false};       // recording the output, not the rack's
     int64_t takeFramesFed_{0};                 // audio thread
     bool takeAnchored_{false};                 // audio thread

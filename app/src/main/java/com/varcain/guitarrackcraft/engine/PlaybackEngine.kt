@@ -75,5 +75,7 @@ object PlaybackEngine {
     fun setLiveMuted(muted: Boolean) = native.nativeSetLiveMuted(muted)
     /** Timeline position the recording in progress starts at (maybe below 0), or NaN. */
     fun takeStartSec(): Double = native.nativeGetTakeStartSec()
+    /** Current recording position on the timeline, or NaN if unavailable. */
+    fun recordingPositionSec(): Double = native.nativeGetRecordingPositionSec()
     fun roundTripLatencyMs(): Double = native.nativeGetRoundTripLatencyMs()
 }

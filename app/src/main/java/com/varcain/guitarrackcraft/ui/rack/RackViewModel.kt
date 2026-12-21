@@ -664,7 +664,10 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             // A take adds a track
             if (asTake && playback.restoringNow()) return
             val dry = if (asTake) playback.beforeTake() else emptySet()
-            val files = RecordingManager.startRecordingFiles(context, metronome.snapshot())
+            val files = RecordingManager.startRecordingFiles(
+                context, metronome.snapshot(),
+                withBackingTracks = asTake && playback.tracks.value.isNotEmpty(),
+            )
             _isRecording.value = files != null
             if (files == null) {
                 _errorMessage.value = "Failed to start recording"
@@ -682,6 +685,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             _isRecording.value = false
             _recordingDurationSec.value = 0.0
             playback.onRecordingStopped(duration)
+            metronome.refreshWaiting()
         }
     }
 
@@ -849,6 +853,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = try {
                 withBlockingOperation("Saving preset") {
+                    metronome.refreshWaiting()
                     val snapshot = metronome.snapshot()
                     withContext(Dispatchers.IO) {
                         presetManager.savePreset(ctx, name, snapshot)
