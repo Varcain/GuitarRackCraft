@@ -100,6 +100,10 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.InlineTextContent
@@ -396,6 +400,8 @@ fun RackScreen(
     BackHandler(enabled = blockingOperation != null) { }
 
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val metronome = viewModel.metronome
     var showPresetSheet by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val playbackSnackbars = rememberPlaybackSnackbars(viewModel.playback, snackbarHostState)
@@ -597,6 +603,21 @@ fun RackScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Show metronome") },
+                                    modifier = Modifier.semantics {
+                                        role = Role.Checkbox
+                                        toggleableState = ToggleableState(metronome.visible)
+                                    },
+                                    leadingIcon = {
+                                        Checkbox(checked = metronome.visible, onCheckedChange = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        metronome.toggleVisibility()
+                                        if (metronome.visible) scope.launch { scrollState.scrollTo(0) }
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Recordings") },
                                     onClick = {
                                         showOverflowMenu = false
@@ -712,7 +733,6 @@ fun RackScreen(
     }
         // Drag-reorder state — use scrollable Column so all plugin cards stay in composition (no re-render when scrolling)
         val localPlugins = remember { mutableStateOf(rackPlugins.toMutableStateList()) }
-        val scrollState = rememberScrollState()
         val viewportHeightPxState = remember { mutableFloatStateOf(0f) }
         val contentHeightPxState = remember { mutableFloatStateOf(0f) }
         val pluginListTopInContent = remember { mutableFloatStateOf(0f) }
@@ -963,6 +983,10 @@ fun RackScreen(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (metronome.visible) {
+                MetronomePanel(metronome, isEngineRunning)
                 Spacer(modifier = Modifier.height(8.dp))
             }
             if (localPlugins.value.isEmpty()) {

@@ -136,6 +136,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Tracks played along with the live guitar. */
     val playback = PlaybackController(application, viewModelScope, _restoring.asStateFlow())
+    val metronome = MetronomeState(application)
 
     // --- The app as it was last left (see LastState) ---
 
@@ -228,14 +229,23 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         // In Direct USB mode, detect a dead RT stream even if Android never
                         // delivered ACTION_USB_DEVICE_DETACHED (e.g. bus stall / hub reset).
-                        if (_streamInfo.value.isUsbUac && !AudioEngine.isUsbStreamAlive()) {
+                        val directUsb = _streamInfo.value.isUsbUac
+                        if (directUsb && !AudioEngine.isUsbStreamAlive()) {
                             android.util.Log.w("AudioLifecycle", "Direct USB stream died; falling back to Oboe")
                             handleUsbDisconnect(ctx)
                             delay(50)
                             continue
                         }
+                        if (!directUsb && !AudioEngine.isRunning()) {
+                            // Oboe may still be closing the stream on its error thread.
+                            // Leave native teardown to the next restart or lifecycle stop.
+                            stopRecording()
+                            refreshSessionState(false)
+                            continue
+                        }
                         _inputLevel.value = AudioEngine.getInputLevel()
                         _outputLevel.value = AudioEngine.getOutputLevel()
+                        metronome.pollBeat()
                         _inputClipping.value = AudioEngine.isInputClipping()
                         _outputClipping.value = AudioEngine.isOutputClipping()
                         cpuSum += AudioEngine.getCpuLoad()
@@ -278,6 +288,7 @@ class RackViewModel(application: Application) : AndroidViewModel(application) {
             _streamInfo.value = AudioStreamInfo()
             _bufferFrameCount.value = 0
             playback.onEngineStopped()
+            metronome.stop()
         }
     }
 

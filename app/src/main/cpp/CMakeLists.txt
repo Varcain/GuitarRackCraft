@@ -165,6 +165,7 @@ add_library(utils STATIC
 # Audio engine
 add_library(audio_engine STATIC
     engine/AudioEngine.cpp
+    engine/Metronome.cpp
     engine/AudioRecorder.cpp
     engine/PlaybackSession.cpp
     engine/OfflineProcessor.cpp

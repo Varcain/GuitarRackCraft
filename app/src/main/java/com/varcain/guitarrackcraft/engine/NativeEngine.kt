@@ -140,6 +140,9 @@ class NativeEngine private constructor() {
      */
     external fun nativeSetUsbOutputGain(gain: Float)
 
+    external fun nativeSetMetronome(bpm: Int, beats: Int, accents: Int, volume: Int)
+    external fun nativeGetMetronomeBeat(): Int
+
     /**
      * Stop the audio engine.
      */

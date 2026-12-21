@@ -441,6 +441,19 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetUsbOutputGain(JNIE
 }
 
 JNIEXPORT void JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetMetronome(
+        JNIEnv*, jobject, jint bpm, jint beats, jint accents, jint volume) {
+    if (g_ctx && g_ctx->audioEngine) {
+        g_ctx->audioEngine->getMetronome().set(bpm, beats, accents, volume);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetMetronomeBeat(JNIEnv*, jobject) {
+    return g_ctx && g_ctx->audioEngine ? g_ctx->audioEngine->getMetronome().beat() : -1;
+}
+
+JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeStopEngine(JNIEnv* env, jobject thiz) {
     LOGI("nativeStopEngine CALLED tid=%ld (Java requested stop; will call closeStreams from this thread)", getTid());
     if (g_ctx->audioEngine) {

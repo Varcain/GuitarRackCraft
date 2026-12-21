@@ -29,6 +29,7 @@
 #include <vector>
 #include "plugin/PluginChain.h"
 #include "AudioRecorder.h"
+#include "Metronome.h"
 #include "PlaybackSession.h"
 #include "usb/UacStream.h"
 
@@ -172,6 +173,7 @@ public:
      * Get the audio recorder for real-time recording of raw input and processed output.
      */
     AudioRecorder& getRecorder() { return recorder_; }
+    Metronome& getMetronome() { return metronome_; }
 
     /**
      * Starts recording what goes into the rack (raw, mono) and what comes out
@@ -284,6 +286,7 @@ private:
 
     // Playback session
     PlaybackSession session_;
+    Metronome metronome_;
     std::vector<float> directLeft_;      // session tracks mixed after the rack
     std::vector<float> directRight_;
     std::vector<float> rackInput_;       // session tracks going through the rack

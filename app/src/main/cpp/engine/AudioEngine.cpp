@@ -211,6 +211,7 @@ void AudioEngine::stop() {
     closeStreams();
     // The tracks stop with the engine, not to go on by themselves when it starts again
     session_.stop();
+    metronome_.stop();
     LOGI("stop() done");
 }
 
@@ -546,6 +547,9 @@ void AudioEngine::processAudioBlock(const float* liveInputMono,
     }
     if (feeding && recordMix) recorder_.feedAudio(activeInput, outLeft, outRight, numFrames);
 
+    // Monitor only, after both the guitar and mix recording taps.
+    metronome_.mix(outLeft, outRight, numFrames, sampleRate_);
+
     // Output peak metering
     float outputPeak = 0.0f;
     bool outputClip = false;
@@ -665,6 +669,7 @@ void AudioEngine::onErrorAfterClose(oboe::AudioStream* oboeStream, oboe::Result 
     LOGE("onErrorAfterClose tid=%ld stream=%p error=%s", getTid(), static_cast<void*>(oboeStream), oboe::convertToText(error));
     isRunning_ = false;
     session_.stop();
+    metronome_.stop();
     // Do NOT reset() the stream here. The underlying AAudio stream is already closed by
     // Oboe/the system (e.g. AudioBoost cancelling boost can trigger this). If we run
     // outputStream_.reset() on this thread, the destructor (~AAudioLoader) runs while

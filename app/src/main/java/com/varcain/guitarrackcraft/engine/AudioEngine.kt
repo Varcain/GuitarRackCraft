@@ -31,6 +31,9 @@ object AudioEngine {
         native.startUsbEngine(usbFd, rawDescriptors, sampleRate, bufferFrames, inputChannel)
     fun isUsbStreamAlive(): Boolean = native.isUsbStreamAlive()
     fun setUsbOutputGain(gain: Float) = native.setUsbOutputGain(gain)
+    fun setMetronome(bpm: Int, beats: Int, accents: Int, volume: Int) =
+        native.nativeSetMetronome(bpm, beats, accents, volume)
+    fun getMetronomeBeat() = native.nativeGetMetronomeBeat()
     fun stop() = native.stopEngine()
     fun isRunning(): Boolean = native.isEngineRunning()
     fun getSampleRate(): Float = native.getSampleRate()
