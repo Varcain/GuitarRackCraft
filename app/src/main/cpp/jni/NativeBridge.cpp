@@ -307,7 +307,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeInit(JNIEnv* env, job
     // Plugin enumeration reads filesDir/vst_plugins/registry.json which the
     // Manage VST UI (Phase D) writes on user import/remove.
     const std::string wineRoot   = g_ctx->filesDir + "/wine";
-    // VstHostSetup.ensureWineRoot stages vst_host.exe variants directly
+    // WineSetup.ensure stages vst_host.exe variants directly
     // into filesDir/ (not filesDir/assets/) — match that.
     const std::string assetsDir  = g_ctx->filesDir;
     auto vstFactory = vsthost::createVstFactory(g_ctx->filesDir, wineRoot, assetsDir, g_ctx->nativeLibDir);

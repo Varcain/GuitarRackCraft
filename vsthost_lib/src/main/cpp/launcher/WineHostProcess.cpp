@@ -867,11 +867,8 @@ bool WineHostProcess::start() {
              cfg_.wineBinary.c_str(), std::strerror(errno));
         return false;
     }
-    /* vstpoc 2026-05-25: auto-rewrite primaryExe to vst3_host.exe when the
-     * first plugin path ends in .vst3. The Kotlin side ships both binaries
-     * via stageAsset; staying in C++ keeps the format detection in one
-     * place (don't need parallel Kotlin logic). The vst3 host speaks the
-     * same VstpocShared protocol so everything else here is unchanged. */
+    /* WineSetup stages the optional VST3 host beside the VST2 hosts.
+     * A VST2-only build cannot launch a .vst3 plugin. */
     if (!cfg_.pluginPaths.empty()) {
         const std::string& first = cfg_.pluginPaths.front();
         if (first.size() > 5 &&
@@ -887,6 +884,7 @@ bool WineHostProcess::start() {
             } else {
                 LOGE("WineHostProcess: .vst3 plugin needs %s but it's not staged",
                      vst3Exe.c_str());
+                return false;
             }
         }
     }

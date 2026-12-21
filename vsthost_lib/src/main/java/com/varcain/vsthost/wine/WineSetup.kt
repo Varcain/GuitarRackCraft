@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
 import java.util.zip.GZIPInputStream
 
 /**
@@ -86,8 +87,8 @@ object WineSetup {
     )
 
     /** Written once this APK install's runtime files (ELF links, PE assets,
-     *  NLS/Turnip/Mesa) are in place; holds nativeLibraryDir, so a marker left
-     *  by a previous install is never trusted. WineHostProcess (native) waits
+     *  NLS/Turnip/Mesa and VST hosts) are in place. It holds nativeLibraryDir,
+     *  so a previous install's marker is never trusted. WineHostProcess waits
      *  for it before forking wine — keep the name in sync with
      *  WineHostProcess.cpp. */
     private const val READY_MARKER = ".vstpoc-ready"
@@ -133,7 +134,7 @@ object WineSetup {
 
         val t0 = System.currentTimeMillis()
         val readyMarker = File(wineRoot, READY_MARKER)
-        readyMarker.delete()
+        Files.deleteIfExists(readyMarker.toPath())
         try {
             val manifest = WineRuntimeManifest.load(ctx)
             applyElfSymlinks(wineRoot, nativeLibDir, manifest)
@@ -145,6 +146,7 @@ object WineSetup {
                 extractTurnipLibs(ctx, wineRoot)
                 extractMesaZinkLibs(ctx, wineRoot)
             }
+            stageVstHosts(ctx)
             // Runtime files are complete: let native wine launches proceed. The
             // seeders below only touch prefixes, so a failing one can't block wine.
             val tmp = File(wineRoot, "$READY_MARKER.tmp")
@@ -239,6 +241,32 @@ object WineSetup {
             wineDllPath = File(wineRoot, "lib/wine/aarch64-windows"),
             nativeLibraryDir = nativeLibDir,
         )
+    }
+
+    // Rack restore can launch Wine as soon as READY_MARKER appears. Later
+    // setup calls must also preserve any executable already mapped by Wine.
+    private fun stageVstHosts(ctx: Context) {
+        // build-all.sh permits builds without the VST3 SDK. Only absence
+        // from the APK is optional. Opening a listed host must still succeed.
+        val assets = checkNotNull(ctx.assets.list("")) { "Cannot list VST host assets" }
+        for (name in listOf("vst_host.exe", "vst_host_x86.exe", "vst3_host.exe")) {
+            val host = File(ctx.filesDir, name)
+            if (name == "vst3_host.exe" && name !in assets) {
+                Files.deleteIfExists(host.toPath())
+                continue
+            }
+            val tmp = File.createTempFile(name, ".tmp", ctx.filesDir)
+            try {
+                ctx.assets.open(name).use { input ->
+                    tmp.outputStream().use { output ->
+                        check(input.copyTo(output) > 0) { "Empty VST host asset: $name" }
+                    }
+                }
+                Os.rename(tmp.absolutePath, host.absolutePath)
+            } finally {
+                tmp.delete()
+            }
+        }
     }
 
     /** Extract `wine-fex-nls.tar.gz` from assets into <wineRoot>/share/wine.

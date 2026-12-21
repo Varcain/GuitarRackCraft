@@ -41,17 +41,6 @@ object VstHostSetup {
         return try {
             val setup = WineSetup.ensure(context)
             Log.i(TAG, "wine setup ready: root=${setup.wineRoot.absolutePath}")
-            // Stage vst_host.exe variants into filesDir/. vstpoc's
-            // HostViewModel.startWineVst then copies from filesDir/ into
-            // filesDir/tmp/ at startWineVst time; our WineVstPlugin reads
-            // from assetsDir which we point at filesDir.
-            for (name in listOf("vst_host.exe", "vst_host_x86.exe", "vst3_host.exe")) {
-                runCatching {
-                    context.assets.open(name).use { input ->
-                        File(context.filesDir, name).outputStream().use { input.copyTo(it) }
-                    }
-                }
-            }
             // Virtual-desktop registry: required before any wine process spawns
             // so winex11.drv sizes the desktop window properly.
             WineSetup.applyVirtualDesktopRegistry(context)
