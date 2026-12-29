@@ -24,6 +24,9 @@ set(_nam_build   "${PROJECT_ROOT}/build/nam")
 set(_nam_assets  "${ASSETS_DIR}/neural_amp_modeler.lv2")
 set(_nam_lv2_id  "http://github.com/mikeoliphant/neural-amp-modeler-lv2")
 
+# A2 Lite is below 0.5. Keep the LV2 port and model loader defaults in sync.
+set(_nam_quality_default 0.25)
+
 # ─── Phase 1: Process TTL templates ──────────────────────────────────────────
 file(MAKE_DIRECTORY "${_nam_assets}")
 
@@ -57,6 +60,8 @@ if(EXISTS "${_nam_src}/resources/neural_amp_modeler.ttl.in")
     string(REPLACE "@NAM_LV2_ID@" "${_nam_lv2_id}" _nam_ttl "${_nam_ttl}")
     string(REPLACE "@PROJECT_VERSION_MINOR@" "${_nam_ver_minor}" _nam_ttl "${_nam_ttl}")
     string(REPLACE "@PROJECT_VERSION_PATCH@" "${_nam_ver_patch}" _nam_ttl "${_nam_ttl}")
+    string(REGEX REPLACE "(lv2:symbol \"quality_scale\"[^]]*lv2:default )1\\.0;"
+        "\\1${_nam_quality_default};" _nam_ttl "${_nam_ttl}")
     grc_write_if_changed("${_nam_assets}/neural_amp_modeler.ttl" "${_nam_ttl}")
 endif()
 
@@ -88,6 +93,9 @@ ExternalProject_Add(nam_build
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_SHARED_LINKER_FLAGS_RELEASE=-Wl,--as-needed\ -Wl,--strip-all
         -DUSE_NATIVE_ARCH=OFF
+        # NeuralAudio defines this privately. Its loader also initializes inline in the plugin.
+        -DDEFAULT_QUALITY_SCALE=${_nam_quality_default}
+        -DCMAKE_CXX_FLAGS=-DDEFAULT_QUALITY_SCALE=${_nam_quality_default}
         -DSMART_BYPASS_ENABLED=ON
         -DBUILD_UTILS=OFF
         ${NDK_CCACHE_CMAKE_ARGS}

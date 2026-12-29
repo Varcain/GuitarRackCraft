@@ -699,6 +699,14 @@ private fun buildAssetLoader(
                         .mod-pedal .mod-light::after { content: ''; width: 14px; height: 14px; border-radius: 50%; display: block; }
                         .mod-pedal .mod-light.on::after  { background: radial-gradient(circle at 35% 35%, #ff6060, #cc0000); box-shadow: 0 0 6px 2px rgba(200,0,0,0.7); }
                         .mod-pedal .mod-light.off::after { background: radial-gradient(circle at 35% 35%, #552222, #331111); }
+                        /* The NAM bypass stylesheet reverses the switch images for an enabled effect. */
+                        .mod-pedal-nam .nam-quality.on { background-image: url(/resources/bypass_on.png); }
+                        .mod-pedal-nam .nam-quality.off { background-image: url(/resources/bypass_off.png); }
+                        .nam-quality::before, .nam-quality::after {
+                            position: absolute; white-space: nowrap; color: white; font: bold 16px/47px sans-serif;
+                        }
+                        .nam-quality::before { content: "A2 Lite"; right: 100%; }
+                        .nam-quality::after { content: "Full"; left: 100%; }
                         </style>
                         $scaleStyle
                         </head>
@@ -733,7 +741,10 @@ private fun buildPortsJson(pluginInfo: PluginInfo): String {
                 """{"label":"${s.label.replace("\"", "\\\"")}","value":${s.value}}"""
             }
         } else "[]"
-        """{"symbol":"${p.symbol.replace("\"", "\\\"")}","min":${p.minValue},"max":${p.maxValue},"default":${p.defaultValue},"toggle":${p.isToggle},"scalePoints":$sp}"""
+        val footswitch = if (pluginInfo.id == "http://github.com/mikeoliphant/neural-amp-modeler-lv2" &&
+            p.symbol == "quality_scale"
+        ) ""","namQuality":true""" else ""
+        """{"symbol":"${p.symbol.replace("\"", "\\\"")}","min":${p.minValue},"max":${p.maxValue},"default":${p.defaultValue},"toggle":${p.isToggle},"scalePoints":$sp$footswitch}"""
     }
     return "[$entries]"
 }

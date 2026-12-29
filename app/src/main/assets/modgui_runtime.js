@@ -219,14 +219,21 @@
         if (typeof window._modRefreshBypass === 'function') window._modRefreshBypass();
     };
 
-    // Bypass footswitch — find the toggle port (lv2:enabled / lv2:toggled)
-    // and wire the footswitch to it
-    var bypassPort = null;
+    // Standalone NAM uses the footswitch for quality instead of bypass.
+    var footswitchPort = null;
     ports.forEach(function(p) {
-        if (p.toggle) bypassPort = p;
+        if (p.toggle || p.namQuality) footswitchPort = p;
     });
     document.querySelectorAll('[mod-role="bypass"]').forEach(function(el) {
-        var enabled = bypassPort ? AndroidHost.getParameter(bypassPort.symbol) > 0.5 : true;
+        var port = footswitchPort;
+        if (port && port.namQuality) el.classList.add('nam-quality');
+        function isEnabled() {
+            if (!port) return true;
+            var value = AndroidHost.getParameter(port.symbol);
+            // NAM's A2 container selects Full at the boundary itself.
+            return port.namQuality ? value >= 0.5 : value > 0.5;
+        }
+        var enabled = isEnabled();
         el.style.cursor = 'pointer';
         el.style.touchAction = 'none';
         var lights = document.querySelectorAll('[mod-role="bypass-light"]');
@@ -242,13 +249,14 @@
         el.addEventListener('click', function() {
             enabled = !enabled;
             updateBypassVisual();
-            if (bypassPort) {
-                AndroidHost.setParameter(bypassPort.symbol, enabled ? bypassPort.max : bypassPort.min);
+            if (port) {
+                var offValue = port.namQuality ? 0.25 : port.min;
+                AndroidHost.setParameter(port.symbol, enabled ? port.max : offValue);
             }
         });
         window._modRefreshBypass = function() {
-            if (bypassPort) {
-                var newEnabled = AndroidHost.getParameter(bypassPort.symbol) > 0.5;
+            if (port) {
+                var newEnabled = isEnabled();
                 if (newEnabled !== enabled) {
                     enabled = newEnabled;
                     updateBypassVisual();
