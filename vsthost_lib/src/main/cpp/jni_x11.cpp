@@ -49,8 +49,7 @@ Java_com_varcain_vsthost_NativeBridge_nativeAttachSurfaceToX11Display(
         std::lock_guard<std::mutex> lock(displayStateMutex());
         auto& s = displayStates()[displayNumber];
         s.phase = DisplayState::Phase::Attached;
-        s.pluginIndex = -1;
-        s.detachPending = false;
+        s.creationToken = 0;
     }
     X11NativeDisplay* disp = getOrCreateX11Display(displayNumber);
     if (!disp->attachSurface(env, surface, width, height)) {

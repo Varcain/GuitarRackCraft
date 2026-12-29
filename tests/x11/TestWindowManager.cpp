@@ -51,6 +51,21 @@ TEST_F(WindowManagerTest, UnmapWindowSetsUnmapped) {
     EXPECT_TRUE(wm.isUnmapped(0x200001));
 }
 
+TEST_F(WindowManagerTest, RepeatedTooltipUnmapReportsOnlyRealTransitions) {
+    constexpr uint32_t tooltip = 0x100010;
+    wm.createWindow(tooltip, kRoot, 10, 20, 100, 30);
+    EXPECT_FALSE(wm.unmapWindow(tooltip));  // Starts hidden.
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        wm.mapWindow(tooltip);
+        EXPECT_TRUE(wm.unmapWindow(tooltip));
+        EXPECT_FALSE(wm.unmapWindow(tooltip));
+        EXPECT_TRUE(wm.isUnmapped(tooltip));
+    }
+    wm.destroyWindow(tooltip);
+    EXPECT_FALSE(wm.unmapWindow(tooltip));
+    EXPECT_FALSE(wm.isUnmapped(tooltip));
+}
+
 TEST_F(WindowManagerTest, DestroyWindowCleansUp) {
     wm.createWindow(0x200001, kRoot, 0, 0, 400, 300);
     wm.destroyWindow(0x200001);

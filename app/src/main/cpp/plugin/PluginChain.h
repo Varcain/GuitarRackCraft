@@ -38,7 +38,7 @@ public:
     ~PluginChain();
 
     int addPlugin(std::unique_ptr<IPlugin> plugin, int position = -1);
-    bool removePlugin(int index);
+    bool removePlugin(IPlugin* target);
     bool reorderPlugins(int fromIndex, int toIndex);
 
     void process(const float* const* inputs, float* const* outputs, uint32_t numFrames);
@@ -53,7 +53,11 @@ public:
     /** Underruns the plugins reported while processing in this chain: only grows. */
     int32_t getUnderrunCount() const { return underruns_.load(std::memory_order_relaxed); }
 
-    void setParameter(int pluginIndex, uint32_t portIndex, float value);
+    /** Nonblocking lookup for main-thread file request polling. */
+    int tryGetPluginIndex(const IPlugin* plugin) const;
+
+    /** Returns the instance that received the change for editor routing. */
+    IPlugin* setParameter(int pluginIndex, uint32_t portIndex, float value);
     float getParameter(int pluginIndex, uint32_t portIndex) const;
 
     void setPluginFilePath(int pluginIndex, const std::string& propertyUri, const std::string& path);

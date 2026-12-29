@@ -1641,11 +1641,7 @@ fun PluginCard(
                             Log.i("GuitarRackCraft.UI", "Plugin[$pluginIndex]: Releasing X11 display $x11DisplayNumber (removed from rack)")
                             val dispNum = x11DisplayNumber
                             x11DisplayNumber = -1
-                            X11DisplayManager.teardownExecutor.execute {
-                                X11Bridge.destroyPluginUIForDisplay(dispNum)
-                                X11Bridge.detachAndDestroyX11DisplayIfExists(dispNum)
-                                X11DisplayManager.releaseDisplay(dispNum)
-                            }
+                            X11DisplayManager.teardownAndRelease(dispNum)
                         }
                     }
                 }
@@ -1918,7 +1914,6 @@ fun PluginCard(
                                     pluginIndex = pluginIndex,
                                     displayNumber = x11DisplayNumber,
                                     isVisible = expanded && currentUiMode == UiType.X11 && (!isAnyPluginFullscreen || isFullscreen),
-                                    shouldDestroyOnDispose = true,
                                     modifier = Modifier.fillMaxSize(),
                                     onPluginSizeKnown = { w, h, scale ->
                                         x11PluginNaturalW = w

@@ -35,7 +35,6 @@
 #include <vector>
 
 #include "../engine/AudioEngine.h"
-#include "../plugin/PluginUIGuard.h"
 #include "../engine/OfflineProcessor.h"
 #include "../plugin/PluginRegistry.h"
 #include "../plugin/IPlugin.h"
@@ -738,15 +737,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeRemovePluginFromRack(
         return JNI_FALSE;
     }
 
-    // Detach the UI whose captured chain index matches the position being removed,
-    // then shift all higher captured indices down by one so they stay in sync
-    // with the chain's erase.  This prevents stale indexPtrs from causing
-    // subsequent detachPlugin calls to target the wrong UI entry.
-    if (g_ctx->pluginUIManager) {
-        g_ctx->pluginUIManager->detachAndShiftForRemoval(position);
-    }
-
-    return g_ctx->audioEngine->getChain().removePlugin(position) ? JNI_TRUE : JNI_FALSE;
+    return g_ctx->pluginUIManager->removePlugin(position) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -755,17 +746,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeReorderRack(JNIEnv* e
         return JNI_FALSE;
     }
 
-    if (g_ctx->pluginUIManager) {
-        g_ctx->pluginUIManager->pauseAllUIs();
-    }
-    bool ok = g_ctx->audioEngine->getChain().reorderPlugins(fromPos, toPos);
-    if (g_ctx->pluginUIManager && ok) {
-        g_ctx->pluginUIManager->reorderUIs(fromPos, toPos);
-    }
-    if (g_ctx->pluginUIManager) {
-        g_ctx->pluginUIManager->resumeAllUIs();
-    }
-    return ok ? JNI_TRUE : JNI_FALSE;
+    return g_ctx->audioEngine->getChain().reorderPlugins(fromPos, toPos) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -810,10 +791,7 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSetParameter(JNIEnv* 
         return;
     }
 
-    g_ctx->audioEngine->getChain().setParameter(pluginIndex, static_cast<uint32_t>(portIndex), static_cast<float>(value));
-    if (g_ctx->pluginUIManager) {
-        g_ctx->pluginUIManager->notifyUIParameterChange(pluginIndex, static_cast<uint32_t>(portIndex), static_cast<float>(value));
-    }
+    g_ctx->pluginUIManager->setParameter(pluginIndex, static_cast<uint32_t>(portIndex), value);
 }
 
 JNIEXPORT jfloat JNICALL
@@ -1030,25 +1008,26 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeGetRackPluginInfo(JNI
     return createPluginInfoObject(env, info);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jlong JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeBeginCreatePluginUI(JNIEnv* env, jobject thiz, jint displayNumber, jint pluginIndex) {
+    if (!g_ctx || !g_ctx->pluginUIManager) return 0;
+    auto request = g_ctx->pluginUIManager->beginCreatePluginUI(pluginIndex, displayNumber);
+    if (!request) return 0;
+
     /* Set display state to Creating BEFORE the plugin UI creation starts.
      * This ensures signalDetachSurfaceFromDisplay will defer if called during creation. */
     {
         std::lock_guard<std::mutex> lock(displayStateMutex());
         displayStates()[displayNumber].phase = DisplayState::Phase::Creating;
-        displayStates()[displayNumber].pluginIndex = pluginIndex;
-        displayStates()[displayNumber].detachPending = false;
+        displayStates()[displayNumber].creationToken = request;
     }
-    /* Also set the global flag for LV2Plugin destructor safety check */
-    setCreatingPluginUI(true);
     LOGI("nativeBeginCreatePluginUI display=%d plugin=%d (signalDetach will defer)", displayNumber, pluginIndex);
+    return request;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeCreatePluginUI(JNIEnv* env, jobject thiz, jint pluginIndex, jint displayNumber, jlong parentWindowId) {
-    LOGI("nativeCreatePluginUI ENTER tid=%ld pluginIndex=%d displayNumber=%d parentWindowId=0x%lx", getTid(), pluginIndex, displayNumber, (unsigned long)parentWindowId);
-    
+Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeCreatePluginUI(JNIEnv* env, jobject thiz, jlong request, jint displayNumber, jlong parentWindowId) {
+    if (!request) return JNI_FALSE;
     if (!g_ctx->audioEngine) {
         LOGE("nativeCreatePluginUI: audio engine not initialized");
         setDisplayPhase(displayNumber, DisplayState::Phase::None);
@@ -1056,39 +1035,23 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeCreatePluginUI(JNIEnv
     }
     
     bool result = g_ctx->pluginUIManager->createPluginUI(
-        pluginIndex,
+        request,
         displayNumber,
         (unsigned long)parentWindowId,
         ensureCtx()->nativeLibDir,
         ensureCtx()->x11LibsDir
     );
     
-    // Check if detach was requested during creation
-    bool detachPending = false;
+    // Teardown owns cleanup. A delayed, cancelled request must never touch a
+    // display that has since been released and allocated to another editor.
     {
-        std::lock_guard<std::mutex> lock(displayStateMutex());
+        std::lock_guard lock(displayStateMutex());
         auto it = displayStates().find(displayNumber);
-        if (it != displayStates().end()) {
-            detachPending = it->second.detachPending;
-            if (result) {
-                it->second.phase = DisplayState::Phase::Ready;
-            } else {
-                it->second.phase = DisplayState::Phase::None;
-            }
+        if (it != displayStates().end() && it->second.creationToken == request) {
+            it->second.phase = result ? DisplayState::Phase::Ready : DisplayState::Phase::None;
         }
     }
-    
-    if (detachPending && result) {
-        /* Surface was destroyed while we were creating the UI.
-         * Destroy only this display's plugin UI now that creation is complete. */
-        LOGI("nativeCreatePluginUI: deferred detach detected, destroying plugin UI for display=%d", displayNumber);
-        g_ctx->pluginUIManager->destroyPluginUIForDisplay(displayNumber);
-        setDisplayPhase(displayNumber, DisplayState::Phase::None);
-    }
-    
-    /* Clear the global creating flag when done */
-    setCreatingPluginUI(false);
-    
+
     LOGI("nativeCreatePluginUI EXIT tid=%ld result=%s", getTid(), result ? "true" : "false");
     return result ? JNI_TRUE : JNI_FALSE;
 }
@@ -1132,16 +1095,21 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeAttachSurfaceToDispla
     /* Initialize display state BEFORE attaching surface */
     {
         std::lock_guard<std::mutex> lock(displayStateMutex());
-        displayStates()[displayNumber].phase = DisplayState::Phase::Attached;
-        displayStates()[displayNumber].pluginIndex = -1;
-        displayStates()[displayNumber].detachPending = false;
+        auto& state = displayStates()[displayNumber];
+        // Surface recreation can overlap an existing instantiate on this display.
+        if (state.phase != DisplayState::Phase::Creating) {
+            state.phase = DisplayState::Phase::Attached;
+            state.creationToken = 0;
+        }
     }
     
     X11NativeDisplay* disp = getOrCreateX11Display(displayNumber);
     if (!disp->attachSurface(env, surface, width, height)) {
         LOGE("nativeAttachSurfaceToDisplay: attach failed for display %d", displayNumber);
         std::lock_guard<std::mutex> lock(displayStateMutex());
-        displayStates().erase(displayNumber);
+        if (displayStates()[displayNumber].phase != DisplayState::Phase::Creating) {
+            displayStates().erase(displayNumber);
+        }
         return 0;
     }
     
@@ -1159,11 +1127,6 @@ Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeSignalDetachSurfaceFr
      * initializing its X11 connection. */
     auto phase = getDisplayPhase(displayNumber);
     if (phase == DisplayState::Phase::Creating) {
-        std::lock_guard<std::mutex> lock(displayStateMutex());
-        auto it = displayStates().find(displayNumber);
-        if (it != displayStates().end()) {
-            it->second.detachPending = true;
-        }
         LOGI("nativeSignalDetachSurfaceFromDisplay: DEFERRED (creating) display=%d", displayNumber);
         return JNI_TRUE;
     }
@@ -1205,17 +1168,19 @@ JNIEXPORT void JNICALL
 Java_com_varcain_guitarrackcraft_engine_NativeEngine_nativeDetachAndDestroyX11DisplayIfExists(JNIEnv* env, jobject thiz, jint displayNumber) {
     LOGI("nativeDetachAndDestroyX11DisplayIfExists ENTER display=%d tid=%ld", displayNumber, getTid());
     
-    auto phase = getDisplayPhase(displayNumber);
-    
-    /* If still creating, defer teardown to avoid closing X connection during plugin init. */
-    if (phase == DisplayState::Phase::Creating) {
-        LOGI("nativeDetachAndDestroyX11DisplayIfExists: SKIP (creating) display=%d", displayNumber);
-        return;
+    // Called only on the teardown executor. Cancel the startup delay or
+    // wait for in-flight X11 work before closing the connection and allowing
+    // Kotlin to put the display number back into its pool.
+    if (g_ctx && g_ctx->pluginUIManager) {
+        g_ctx->pluginUIManager->destroyPluginUIForDisplay(displayNumber);
     }
-    
-    /* Mark as destroying and proceed with teardown */
-    setDisplayPhase(displayNumber, DisplayState::Phase::Destroying);
-    
+    {
+        std::lock_guard lock(displayStateMutex());
+        auto& state = displayStates()[displayNumber];
+        state.creationToken = 0;
+        state.phase = DisplayState::Phase::Destroying;
+    }
+
     X11NativeDisplay* disp = getX11Display(displayNumber);
     if (disp) {
         LOGI("nativeDetachAndDestroyX11DisplayIfExists: detaching and destroying display=%d", displayNumber);

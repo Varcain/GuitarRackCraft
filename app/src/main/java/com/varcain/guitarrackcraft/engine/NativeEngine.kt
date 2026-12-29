@@ -352,13 +352,13 @@ class NativeEngine private constructor() {
      * Call from the UI thread before posting createPluginUI to the executor, so that if surfaceDestroyed
      * runs before the executor runs, signalDetach will defer (avoid closing X11 connection and killing the process).
      */
-    external fun nativeBeginCreatePluginUI(displayNumber: Int, pluginIndex: Int)
+    external fun nativeBeginCreatePluginUI(displayNumber: Int, pluginIndex: Int): Long
 
     /**
-     * Create an X11 UI for the plugin at the given rack index.
+     * Create the X11 UI captured by nativeBeginCreatePluginUI.
      * The UI binary is loaded via dlopen and connects to the native X server; parentWindowId is the root window ID from nativeAttachSurfaceToDisplay.
      */
-    external fun nativeCreatePluginUI(pluginIndex: Int, displayNumber: Int, parentWindowId: Long): Boolean
+    external fun nativeCreatePluginUI(request: Long, displayNumber: Int, parentWindowId: Long): Boolean
 
     /** Tear down the X11 UI for the given rack index. */
     external fun nativeDestroyPluginUI(pluginIndex: Int)
@@ -438,8 +438,8 @@ class NativeEngine private constructor() {
         return dir
     }
 
-    fun createPluginUI(pluginIndex: Int, displayNumber: Int, parentWindowId: Long): Boolean =
-        nativeCreatePluginUI(pluginIndex, displayNumber, parentWindowId)
+    fun createPluginUI(request: Long, displayNumber: Int, parentWindowId: Long): Boolean =
+        nativeCreatePluginUI(request, displayNumber, parentWindowId)
 
     fun destroyPluginUI(pluginIndex: Int) = nativeDestroyPluginUI(pluginIndex)
     fun destroyPluginUIForDisplay(displayNumber: Int) = nativeDestroyPluginUIForDisplay(displayNumber)

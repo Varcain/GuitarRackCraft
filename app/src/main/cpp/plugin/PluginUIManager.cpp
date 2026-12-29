@@ -19,75 +19,98 @@
 
 #include "PluginUIManager.h"
 #include "PluginChain.h"
-#include "PluginUIGuard.h"
 #include "../x11/X11Worker.h"
 #include "../x11/X11NativeDisplay.h"
 #include <android/log.h>
-#include <chrono>
+#include <algorithm>
 
 #define LOG_TAG "PluginUIManager"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace guitarrackcraft {
 
-bool PluginUIManager::createPluginUI(int pluginIndex, int displayNumber,
+int64_t PluginUIManager::beginCreatePluginUI(int pluginIndex, int displayNumber) {
+    std::lock_guard lock(uiMutex_);
+    auto* plugin = chain_->getPlugin(pluginIndex);
+    if (!plugin) return 0;
+    auto it = pending_.find(displayNumber);
+    if (it != pending_.end() && it->second.running) return 0;
+    auto& instance = instances_[plugin];
+    if (!instance) {
+        instance = std::make_shared<Instance>();
+        instance->plugin = plugin;
+    }
+    instance->latestRequest = ++nextRequest_;
+    pending_[displayNumber] = {nextRequest_, instance};
+    return nextRequest_;
+}
+
+// Called with uiMutex_ held, after the last operation on the X11 display.
+void PluginUIManager::finishCreation(int displayNumber) {
+    pending_.erase(displayNumber);
+    displayIdle_.notify_all();
+}
+
+bool PluginUIManager::createPluginUI(int64_t request, int displayNumber,
                                      unsigned long parentWindowId,
                                      const std::string& nativeLibDir,
                                      const std::string& x11LibsDir)
 {
-    LOGI("createPluginUI entry: pluginIndex=%d displayNumber=%d parentWindowId=0x%lx",
-         pluginIndex, displayNumber, parentWindowId);
+    std::unique_lock lock(uiMutex_);
+    auto pending = pending_.find(displayNumber);
+    if (pending == pending_.end() || pending->second.token != request ||
+        pending->second.running) return false;
+    auto instance = pending->second.instance;
+    pending->second.running = true;
+    lock.unlock();
 
-    if (!chain_) return false;
-
-    // Destroy any existing UI at this index before creating a new one.
-    // Without this, the unique_ptr move-assignment below would destroy the
-    // old UI inline via its destructor, bypassing gracefulShutdown and the
-    // display-thread fallback in destroyPluginUI.  If the old UI's X11
-    // display is already gone (surface destroyed during preset reload),
-    // that inline cleanup crashes with a NULL-pointer deref in libX11.
-    destroyPluginUI(pluginIndex);
-
-    IPlugin* plugin = chain_->getPlugin(pluginIndex);
-    if (!plugin) {
-        LOGI("createPluginUI: invalid index %d", pluginIndex);
+    std::lock_guard creating(instance->creation);
+    lock.lock();
+    auto cancelled = [&] {
+        return instance->latestRequest != request || pending_.at(displayNumber).cancelled;
+    };
+    auto* plugin = instance->plugin;
+    if (!plugin || cancelled()) {
+        finishCreation(displayNumber);
         return false;
     }
+    lock.unlock();
 
     PluginInfo info = plugin->getInfo();
-
     if (!info.hasX11Ui || info.x11UiBinaryPath.empty()) {
-        LOGI("createPluginUI: plugin %d has no X11 UI", pluginIndex);
+        lock.lock();
+        finishCreation(displayNumber);
         return false;
     }
+
+    // Only displace an existing editor once the intended DSP is pinned.
+    lock.lock();
+    if (cancelled()) {
+        finishCreation(displayNumber);
+        return false;
+    }
+    auto previous = findEditor(plugin);
+    int previousDisplay = previous == editors_.end() ? -1 : previous->first;
+    auto old = takeEditor(previous);
+    auto displaced = takeEditor(editors_.find(displayNumber));
+    lock.unlock();
+    if (old) cleanupEditor(std::move(old), previousDisplay);
+    if (displaced) cleanupEditor(std::move(displaced), displayNumber);
 
     LOGI("createPluginUI: path=%s uiUri=%s", info.x11UiBinaryPath.c_str(), info.x11UiUri.c_str());
 
     auto ui = std::make_unique<LV2PluginUI>();
-    auto indexPtr = std::make_shared<std::atomic<int>>(pluginIndex);
-    auto detachedPtr = std::make_shared<std::atomic<bool>>(false);
-    auto paramCb = [this, indexPtr, detachedPtr](uint32_t portIndex, float value) {
-        if (detachedPtr->load(std::memory_order_acquire)) return;
-        int idx = indexPtr->load(std::memory_order_acquire);
-        if (chain_) chain_->setParameter(idx, portIndex, value);
+    auto binding = std::make_shared<std::atomic<IPlugin*>>(plugin);
+    // Check the binding *inside* the chain lock. Removal invalidates it
+    // before acquiring the exclusive chain lock to release the instance.
+    auto paramCb = [chain = chain_, binding](uint32_t portIndex, float value) {
+        std::shared_lock lock(*chain->getChainMutex());
+        if (auto* p = binding->load()) p->setParameter(portIndex, value);
     };
-
-    /* Forward atom messages from X11 UI to DSP plugin (DPF state sync, etc.)
-     * Use chain_->injectAtom() which holds the shared_lock while calling into
-     * the plugin, preventing removePlugin from destroying it mid-call. */
-    ui->setAtomCallback([this, indexPtr, detachedPtr](uint32_t portIndex, uint32_t size, const void* data) {
-        if (detachedPtr->load(std::memory_order_acquire)) return;
-        int idx = indexPtr->load(std::memory_order_acquire);
-        if (chain_) {
-            chain_->injectAtom(idx, data, size);
-        }
+    ui->setAtomCallback([chain = chain_, binding](uint32_t, uint32_t size, const void* data) {
+        std::shared_lock lock(*chain->getChainMutex());
+        if (auto* p = binding->load()) p->injectAtom(data, size);
     });
-
-    X11NativeDisplay* display = getX11Display(displayNumber);
-    if (!display) {
-        LOGI("createPluginUI: display %d not found", displayNumber);
-        return false;
-    }
 
     LOGI("createPluginUI: posting instantiate to display's pluginUI thread");
 
@@ -99,7 +122,7 @@ bool PluginUIManager::createPluginUI(int pluginIndex, int displayNumber,
     std::string x11Lib = x11LibsDir;
 
     bool ok = false;
-    display->postTaskAndWait([
+    withDisplayPostTaskAndWait(displayNumber, [
         &ok, uiPtr, &binaryPath, &uiUri, &pluginId, displayNumber, parentWindowId,
         plugin, &paramCb, &nativeLib, &x11Lib]() {
         LOGI("createPluginUI: running instantiate on pluginUI thread");
@@ -115,62 +138,42 @@ bool PluginUIManager::createPluginUI(int pluginIndex, int displayNumber,
     });
     LOGI("createPluginUI: instantiate completed with ok=%d", ok ? 1 : 0);
 
-    if (!ok) {
-        LOGI("createPluginUI: instantiate failed");
+    lock.lock();
+    if (!ok || cancelled()) {
+        binding->store(nullptr);
+        lock.unlock();
+        if (ok) {
+            ui->clearPlugin();
+            shutdownAndCleanupUI(std::move(ui), displayNumber, -1);
+        }
+        lock.lock();
+        finishCreation(displayNumber);
         return false;
     }
 
-    LOGI("createPluginUI: taking uiMutex_ to store UI at index %d", pluginIndex);
-    std::unique_ptr<LV2PluginUI> displacedUi;
-    int displacedDisplay = -1;
-    {
-        std::lock_guard uiLock(uiMutex_);
-        if (static_cast<int>(uiEntries_.size()) <= pluginIndex) {
-            uiEntries_.resize(pluginIndex + 1);
+    auto entry = std::make_shared<UIEntry>();
+    entry->ui = std::move(ui);
+    entry->binding = binding;
+    editors_.emplace(displayNumber, entry);
+    lock.unlock();
+
+    withDisplaySetIdleCallback(displayNumber, [chain = chain_, weak = std::weak_ptr(entry)]() {
+        auto entry = weak.lock();
+        if (!entry) return;
+        std::lock_guard access(entry->access);
+        if (!entry->binding->load()) return;
+        auto& editor = *entry->ui;
+        if (editor.isValid()) {
+            editor.idle();
+            editor.syncOutputPorts(chain->getChainMutex());
         }
-        if (uiEntries_[pluginIndex].ui) {
-            displacedUi = std::move(uiEntries_[pluginIndex].ui);
-            displacedDisplay = uiEntries_[pluginIndex].displayNumber;
-        }
-        uiEntries_[pluginIndex].ui = std::move(ui);
-        uiEntries_[pluginIndex].displayNumber = displayNumber;
-        uiEntries_[pluginIndex].pluginIndex = indexPtr;
-        uiEntries_[pluginIndex].detached = detachedPtr;
-    }
-    if (displacedUi) {
-        LOGI("createPluginUI: shutting down displaced UI at index %d (display=%d)", pluginIndex, displacedDisplay);
-        shutdownAndCleanupUI(std::move(displacedUi), displacedDisplay, pluginIndex);
-    }
-    LOGI("createPluginUI: done (UI stored at index %d)", pluginIndex);
-
-    LOGI("createPluginUI: requesting initial frame for display=%d", displayNumber);
-
-    if (display) {
-        display->setIdleCallback([this, indexPtr, detachedPtr]() {
-            if (paused_.load(std::memory_order_acquire)) return;  // paused during reorder
-            if (detachedPtr->load(std::memory_order_acquire)) return;  // plugin detached
-            auto start = std::chrono::steady_clock::now();
-            std::lock_guard uiLock(uiMutex_);
-            int idx = indexPtr->load(std::memory_order_acquire);
-            if (idx >= 0 && idx < static_cast<int>(uiEntries_.size())) {
-                auto& entry = uiEntries_[idx];
-                if (entry.ui && entry.ui->isValid()) {
-                    entry.ui->idle();
-                    entry.ui->syncOutputPorts(chain_ ? chain_->getChainMutex() : nullptr);
-                }
-            }
-            auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - start).count();
-            if (elapsed > 1000) {
-                LOGI("PluginUIManager::idle callback took %lld us", (long long)elapsed);
-            }
-        });
-        LOGI("createPluginUI: idle callback set on display=%d", displayNumber);
-    }
-
+    });
     guitarrackcraft::withDisplayRequestFrame(displayNumber);
 
-    return true;
+    lock.lock();
+    bool ready = !cancelled();
+    finishCreation(displayNumber);
+    return ready;
 }
 
 void PluginUIManager::shutdownAndCleanupUI(std::unique_ptr<LV2PluginUI> uiToDestroy,
@@ -218,226 +221,146 @@ void PluginUIManager::shutdownAndCleanupUI(std::unique_ptr<LV2PluginUI> uiToDest
     }
 }
 
+void PluginUIManager::UIEntry::detach() {
+    binding->store(nullptr);
+    ui->clearPlugin();
+}
+
+PluginUIManager::Editors::iterator PluginUIManager::findEditor(IPlugin* plugin) {
+    if (!plugin) return editors_.end();
+    return std::find_if(editors_.begin(), editors_.end(), [plugin](const auto& pair) {
+        return pair.second->binding->load() == plugin;
+    });
+}
+
+void PluginUIManager::cleanupEditor(std::shared_ptr<UIEntry> entry, int displayNumber) {
+    std::unique_lock access(entry->access);
+    auto ui = std::move(entry->ui);
+    access.unlock();
+    shutdownAndCleanupUI(std::move(ui), displayNumber, -1);
+    std::lock_guard lock(uiMutex_);
+    if (--cleaning_.at(displayNumber) == 0) cleaning_.erase(displayNumber);
+    displayIdle_.notify_all();
+}
+
+std::shared_ptr<PluginUIManager::UIEntry> PluginUIManager::takeEditor(Editors::iterator it) {
+    if (it == editors_.end()) return {};
+    ++cleaning_[it->first];
+    auto entry = std::move(it->second);
+    entry->detach();
+    editors_.erase(it);
+    return entry;
+}
+
 void PluginUIManager::destroyPluginUI(int pluginIndex) {
-    LOGI("destroyPluginUI ENTER pluginIndex=%d", pluginIndex);
-
-    std::unique_ptr<LV2PluginUI> uiToDestroy;
-    int displayNumber = -1;
-
-    {
-        std::lock_guard uiLock(uiMutex_);
-        if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
-            uiToDestroy = std::move(uiEntries_[pluginIndex].ui);
-            displayNumber = uiEntries_[pluginIndex].displayNumber;
-            uiEntries_[pluginIndex].displayNumber = -1;
-            uiEntries_[pluginIndex].pluginIndex.reset();
-            uiEntries_[pluginIndex].detached.reset();
-        }
-    }
-
-    shutdownAndCleanupUI(std::move(uiToDestroy), displayNumber, pluginIndex);
+    std::unique_lock lock(uiMutex_);
+    auto it = findEditor(chain_->getPlugin(pluginIndex));
+    if (it == editors_.end()) return;
+    int display = it->first;
+    auto entry = takeEditor(it);
+    lock.unlock();
+    cleanupEditor(std::move(entry), display);
 }
 
 void PluginUIManager::destroyPluginUIForDisplay(int displayNumber) {
-    LOGI("destroyPluginUIForDisplay ENTER display=%d", displayNumber);
-    if (displayNumber < 0) {
-        LOGI("destroyPluginUIForDisplay EXIT display=%d (invalid display)", displayNumber);
-        return;
+    std::unique_lock lock(uiMutex_);
+    auto pending = pending_.find(displayNumber);
+    if (pending != pending_.end()) {
+        if (pending->second.running) pending->second.cancelled = true;
+        else pending_.erase(pending);
     }
-
-    std::unique_ptr<LV2PluginUI> uiToDestroy;
-    int matchedIndex = -1;
-
-    {
-        std::lock_guard uiLock(uiMutex_);
-        for (int i = 0; i < static_cast<int>(uiEntries_.size()); ++i) {
-            if (uiEntries_[i].displayNumber == displayNumber) {
-                matchedIndex = i;
-                uiToDestroy = std::move(uiEntries_[i].ui);
-                uiEntries_[i].displayNumber = -1;
-                uiEntries_[i].pluginIndex.reset();
-                uiEntries_[i].detached.reset();
-                break;
-            }
-        }
-    }
-
-    if (!uiToDestroy) {
-        LOGI("destroyPluginUIForDisplay EXIT display=%d (no-op, display not active)", displayNumber);
-        return;
-    }
-
-    shutdownAndCleanupUI(std::move(uiToDestroy), displayNumber, matchedIndex);
+    // The creation thread may still be inside instantiate or cleaning up a
+    // cancelled editor. Keep the display alive through its final X11 call.
+    displayIdle_.wait(lock, [&] {
+        return !pending_.count(displayNumber) && !cleaning_.count(displayNumber);
+    });
+    auto entry = takeEditor(editors_.find(displayNumber));
+    lock.unlock();
+    if (entry) cleanupEditor(std::move(entry), displayNumber);
 }
 
 bool PluginUIManager::idleAllUIs() {
     return false;
 }
 
-void PluginUIManager::pauseAllUIs() {
-    paused_.store(true, std::memory_order_release);
-    LOGI("pauseAllUIs: UI idle callbacks paused");
+bool PluginUIManager::removePlugin(int pluginIndex) {
+    std::unique_lock lock(uiMutex_);
+    auto* plugin = chain_->getPlugin(pluginIndex);
+    if (!plugin) return false;
+
+    std::shared_ptr<Instance> instance;
+    std::unique_lock<std::mutex> creating;
+    auto current = instances_.find(plugin);
+    if (current != instances_.end()) {
+        instance = current->second;
+        lock.unlock();
+        creating = std::unique_lock(instance->creation);
+        lock.lock();
+        if (!instance->plugin) return false;
+        instance->plugin = nullptr;
+        instances_.erase(plugin);
+    }
+    auto it = findEditor(plugin);
+    if (it != editors_.end()) it->second->detach();
+    return chain_->removePlugin(plugin);
 }
 
-void PluginUIManager::resumeAllUIs() {
-    paused_.store(false, std::memory_order_release);
-    LOGI("resumeAllUIs: UI idle callbacks resumed");
+void PluginUIManager::postToEditor(std::unique_lock<std::mutex>& lock, IPlugin* plugin,
+                                   std::function<void(LV2PluginUI&)> task) {
+    auto it = findEditor(plugin);
+    if (it == editors_.end()) return;
+    int display = it->first;
+    std::weak_ptr<UIEntry> weak = it->second;
+    lock.unlock();
+    withDisplayPostTask(display, [weak, task = std::move(task)] {
+        auto entry = weak.lock();
+        if (!entry) return;
+        std::lock_guard access(entry->access);
+        if (entry->binding->load() && entry->ui->isValid()) task(*entry->ui);
+    });
 }
 
-void PluginUIManager::reorderUIs(int fromIndex, int toIndex) {
-    std::lock_guard lock(uiMutex_);
-
-    int maxIdx = std::max(fromIndex, toIndex);
-    if (maxIdx >= static_cast<int>(uiEntries_.size())) {
-        uiEntries_.resize(maxIdx + 1);
-    }
-
-    // Mirror the same move that PluginChain::reorderPlugins does
-    auto entry = std::move(uiEntries_[fromIndex]);
-    uiEntries_.erase(uiEntries_.begin() + fromIndex);
-    uiEntries_.insert(uiEntries_.begin() + toIndex, std::move(entry));
-
-    // Update every live atomic index to reflect the new positions
-    for (int i = 0; i < static_cast<int>(uiEntries_.size()); ++i) {
-        if (uiEntries_[i].pluginIndex) {
-            uiEntries_[i].pluginIndex->store(i, std::memory_order_release);
-        }
-    }
-
-    LOGI("reorderUIs: moved %d -> %d, updated %zu entries",
-         fromIndex, toIndex, uiEntries_.size());
-}
-
-void PluginUIManager::detachPlugin(int pluginIndex) {
-    std::lock_guard lock(uiMutex_);
-    if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
-        auto& entry = uiEntries_[pluginIndex];
-        if (entry.detached) {
-            entry.detached->store(true, std::memory_order_release);
-        }
-        if (entry.ui) {
-            entry.ui->clearPlugin();
-            LOGI("detachPlugin: cleared plugin pointer for index %d", pluginIndex);
-        }
-    }
-}
-
-void PluginUIManager::detachAndShiftForRemoval(int chainIndex) {
-    std::lock_guard lock(uiMutex_);
-
-    // Find the UI entry whose captured index matches the chain index being removed
-    for (auto& entry : uiEntries_) {
-        if (entry.pluginIndex &&
-            entry.pluginIndex->load(std::memory_order_acquire) == chainIndex) {
-            if (entry.detached) {
-                entry.detached->store(true, std::memory_order_release);
-            }
-            if (entry.ui) {
-                entry.ui->clearPlugin();
-                LOGI("detachAndShiftForRemoval: detached UI for chainIndex %d", chainIndex);
-            }
-            // Invalidate so no callback uses this index
-            entry.pluginIndex->store(-1, std::memory_order_release);
-            break;
-        }
-    }
-
-    // Decrement all captured indices above chainIndex to match the chain's erase
-    for (auto& entry : uiEntries_) {
-        if (entry.pluginIndex) {
-            int idx = entry.pluginIndex->load(std::memory_order_acquire);
-            if (idx > chainIndex) {
-                entry.pluginIndex->store(idx - 1, std::memory_order_release);
-            }
-        }
-    }
-
-    LOGI("detachAndShiftForRemoval: shifted indices above %d", chainIndex);
-}
-
-void PluginUIManager::notifyUIParameterChange(int pluginIndex, uint32_t portIndex, float value) {
-    int displayNumber = -1;
-    {
-        std::lock_guard uiLock(uiMutex_);
-        if (pluginIndex < static_cast<int>(uiEntries_.size())) {
-            auto& entry = uiEntries_[pluginIndex];
-            if (entry.ui && entry.ui->isValid() && entry.displayNumber >= 0) {
-                displayNumber = entry.displayNumber;
-            }
-        }
-    }
-    if (displayNumber >= 0) {
-        int pi = pluginIndex;
-        uint32_t port = portIndex;
-        float val = value;
-        withDisplayPostTask(displayNumber, [this, pi, port, val]() {
-            std::lock_guard uiLk(uiMutex_);
-            if (pi < static_cast<int>(uiEntries_.size())) {
-                auto& e = uiEntries_[pi];
-                if (e.ui && e.ui->isValid()) {
-                    e.ui->portEvent(port, val);
-                }
-            }
-        });
-    }
+void PluginUIManager::setParameter(int pluginIndex, uint32_t portIndex, float value) {
+    std::unique_lock lock(uiMutex_);
+    auto* plugin = chain_->setParameter(pluginIndex, portIndex, value);
+    postToEditor(lock, plugin, [portIndex, value](LV2PluginUI& ui) {
+        ui.portEvent(portIndex, value);
+    });
 }
 
 bool PluginUIManager::hasUIForPlugin(int pluginIndex) const {
-    std::lock_guard uiLock(uiMutex_);
-    if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
-        return uiEntries_[pluginIndex].ui != nullptr;
-    }
-    return false;
+    std::lock_guard lock(uiMutex_);
+    auto* plugin = chain_->getPlugin(pluginIndex);
+    return plugin && std::any_of(editors_.begin(), editors_.end(), [plugin](const auto& pair) {
+        return pair.second->binding->load() == plugin;
+    });
 }
 
 bool PluginUIManager::pollFileRequest(FileRequest& out) {
-    std::lock_guard uiLock(uiMutex_);
-    for (int i = 0; i < static_cast<int>(uiEntries_.size()); ++i) {
-        auto& entry = uiEntries_[i];
-        if (entry.ui && entry.ui->isValid()) {
-            std::string uri = entry.ui->getPendingFileRequest();
-            if (!uri.empty()) {
-                out.pluginIndex = i;
-                out.propertyUri = std::move(uri);
-                LOGI("pollFileRequest: found request from plugin %d uri=%s", i, out.propertyUri.c_str());
-                return true;
-            }
+    std::unique_lock lock(uiMutex_, std::try_to_lock);
+    if (!lock) return false;
+    for (auto& [display, entry] : editors_) {
+        std::unique_lock access(entry->access, std::try_to_lock);
+        if (!access) continue;
+        auto* plugin = entry->binding->load();
+        if (!plugin || !entry->ui->isValid()) continue;
+        int index = chain_->tryGetPluginIndex(plugin);
+        if (index < 0) continue;
+        auto uri = entry->ui->getPendingFileRequest();
+        if (!uri.empty()) {
+            out = {index, std::move(uri)};
+            return true;
         }
     }
     return false;
 }
 
-void PluginUIManager::deliverFileToUI(int pluginIndex, const std::string& propertyUri, const std::string& filePath) {
-    int displayNumber = -1;
-    {
-        std::lock_guard uiLock(uiMutex_);
-        if (pluginIndex >= 0 && pluginIndex < static_cast<int>(uiEntries_.size())) {
-            auto& entry = uiEntries_[pluginIndex];
-            if (entry.ui && entry.ui->isValid() && entry.displayNumber >= 0) {
-                displayNumber = entry.displayNumber;
-            }
-        }
-    }
-    if (displayNumber < 0) {
-        LOGI("deliverFileToUI: no active UI for plugin %d", pluginIndex);
-        return;
-    }
-
-    int pi = pluginIndex;
-    std::string prop = propertyUri;
-    std::string path = filePath;
-    withDisplayPostTask(displayNumber, [this, pi, prop, path]() {
-        std::lock_guard uiLk(uiMutex_);
-        if (pi < static_cast<int>(uiEntries_.size())) {
-            auto& e = uiEntries_[pi];
-            if (e.ui && e.ui->isValid()) {
-                e.ui->deliverFilePath(prop, path);
-            }
-        }
+void PluginUIManager::deliverFileToUI(int pluginIndex, const std::string& propertyUri,
+                                      const std::string& filePath) {
+    std::unique_lock lock(uiMutex_);
+    postToEditor(lock, chain_->getPlugin(pluginIndex), [propertyUri, filePath](LV2PluginUI& ui) {
+        ui.deliverFilePath(propertyUri, filePath);
     });
-
-    LOGI("deliverFileToUI: posted delivery for plugin %d prop=%s path=%s",
-         pluginIndex, propertyUri.c_str(), filePath.c_str());
 }
 
 } // namespace guitarrackcraft

@@ -53,8 +53,8 @@ void X11WindowManager::mapWindow(uint32_t wid) {
     unmappedWindows_.erase(wid);
 }
 
-void X11WindowManager::unmapWindow(uint32_t wid) {
-    unmappedWindows_.insert(wid);
+bool X11WindowManager::unmapWindow(uint32_t wid) {
+    return exists(wid) && unmappedWindows_.insert(wid).second;
 }
 
 void X11WindowManager::configureWindow(uint32_t wid, int x, int y, int w, int h) {

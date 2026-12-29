@@ -90,12 +90,16 @@ class X11PluginUIActivity : ComponentActivity() {
                     finish()
                     return
                 }
-                X11Bridge.beginCreatePluginUI(displayNumber, 0)
+                val display = displayNumber
+                val request = X11Bridge.beginCreatePluginUI(display, 0)
+                if (request == 0L) return // an earlier attach is still creating this editor
+                latestCreationRequest = request
                 X11DisplayManager.pluginUiExecutor.execute {
                     X11Bridge.ensureX11LibsDir(this@X11PluginUIActivity)
                     Thread.sleep(X11_INIT_DELAY_MS)
-                    val ok = X11Bridge.createPluginUI(0, displayNumber, rootId)
+                    val ok = X11Bridge.createPluginUI(request, display, rootId)
                     Handler(Looper.getMainLooper()).post {
+                        if (displayNumber != display || latestCreationRequest != request) return@post
                         if (!ok) {
                             Log.e(TAG, "createPluginUI failed")
                             finish()
@@ -106,10 +110,9 @@ class X11PluginUIActivity : ComponentActivity() {
                 }
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                if (attached) {
+                if (attached && displayNumber >= 0) {
                     attached = false
                     X11Bridge.signalDetachSurfaceFromDisplay(displayNumber)
-                    pendingDetach = true
                     Log.i(TAG, "surfaceDestroyed -> deferred cleanup")
                 }
             }
@@ -141,9 +144,9 @@ class X11PluginUIActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopFrameAndIdleLoops()
-        if (pendingDetach && displayNumber >= 0) {
-            X11Bridge.detachAndDestroyX11DisplayIfExists(displayNumber)
-            X11DisplayManager.releaseDisplay(displayNumber)
+        if (displayNumber >= 0) {
+            X11DisplayManager.teardownAndRelease(displayNumber)
+            displayNumber = -1
         }
         super.onDestroy()
     }
@@ -191,8 +194,8 @@ class X11PluginUIActivity : ComponentActivity() {
 
     private var pluginId: String? = null
     private var displayNumber: Int = -1
+    private var latestCreationRequest = 0L
     private var attached: Boolean = false
-    private var pendingDetach: Boolean = false
     private var frameCallback: Choreographer.FrameCallback? = null
     private var idleScheduled: Boolean = false
 }

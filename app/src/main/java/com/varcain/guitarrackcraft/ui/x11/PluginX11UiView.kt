@@ -58,7 +58,6 @@ import kotlin.coroutines.resume
 private const val TAG = "PluginX11UiView"
 private const val VELOCITY_SCALE = 0.35f
 private const val X11_INIT_DELAY_MS = 400L
-private const val X11_CLEANUP_DELAY_MS = 2000L
 /** Use TextureView instead of SurfaceView (TextureView uses SurfaceTexture).
  * TextureView is detached from the window hierarchy and shouldn't affect HWUI threads.
  * This avoids the "pthread_mutex_lock on destroyed mutex" crash in HWUI. */
@@ -136,8 +135,7 @@ private fun buildX11TouchListener(
  *
  * @param isVisible If true, the X11 display is visible and rendering. If false, rendering is paused.
  *                  Used when switching between UI modes to avoid destroying/recreating the display.
- * @param shouldDestroyOnDispose If true, the X11 display will be fully destroyed when this
- * composable is disposed (e.g., when removing plugin from rack). If false, only rendering is paused.
+ * The owning rack card tears down the display when it releases the display number.
  */
 @Composable
 fun PluginX11UiView(
@@ -145,7 +143,6 @@ fun PluginX11UiView(
     displayNumber: Int,
     isVisible: Boolean = true,
     modifier: Modifier = Modifier,
-    shouldDestroyOnDispose: Boolean = true,
     onUiReady: () -> Unit = {},
     onUiError: (String) -> Unit = {},
     onPluginSizeKnown: (width: Int, height: Int, uiScale: Float) -> Unit = { _, _, _ -> }
@@ -153,12 +150,8 @@ fun PluginX11UiView(
     Log.i("AudioLifecycle", "PluginX11UiView composed pluginIndex=$pluginIndex displayNumber=$displayNumber")
     // Capture pluginIndex by reference so it can update without triggering DisposableEffect
     val currentPluginIndex by rememberUpdatedState(pluginIndex)
-    var isReady by remember { mutableStateOf(false) }
-    var surfaceViewRef by remember { mutableStateOf<View?>(null) }
-    /** Set when surfaceDestroyed deferred (createPluginUI still running); cleanup when executor's createPluginUI returns */
-    var pendingDetachDisplayNumber by remember { mutableStateOf<Int?>(null) }
-    /** Set to true when surface destruction is in progress - prevents destroyPluginUI from running in onDispose */
-    var isSurfaceDestroyed by remember { mutableStateOf(false) }
+    var disposed by remember(displayNumber) { mutableStateOf(false) }
+    var latestCreationRequest by remember(displayNumber) { mutableStateOf(0L) }
 
     // Handle visibility changes - pause/resume rendering
     LaunchedEffect(isVisible) {
@@ -191,31 +184,9 @@ fun PluginX11UiView(
         }
     }
 
-    DisposableEffect(displayNumber, shouldDestroyOnDispose) {
-        Log.i("AudioLifecycle", "[LIFECYCLE] PluginX11UiView DisposableEffect ENTERED pluginIndex=$pluginIndex displayNumber=$displayNumber shouldDestroyOnDispose=$shouldDestroyOnDispose isAllocated=${X11DisplayManager.isDisplayAllocated(displayNumber)}")
-        onDispose {
-            surfaceViewRef = null
-            Log.i("AudioLifecycle", "[LIFECYCLE] PluginX11UiView DisposableEffect.onDispose plugin=$currentPluginIndex display=$displayNumber shouldDestroyOnDispose=$shouldDestroyOnDispose thread=${Thread.currentThread().name} isAllocated=${X11DisplayManager.isDisplayAllocated(displayNumber)} isSurfaceDestroyed=$isSurfaceDestroyed")
-
-            if (shouldDestroyOnDispose && !isSurfaceDestroyed) {
-                // Full cleanup when removing plugin - run off main thread to avoid ANR
-                Log.i(TAG, "[LIFECYCLE] Destroying plugin UI for display=$displayNumber (shouldDestroyOnDispose=true)")
-                val dispNum = displayNumber
-                X11DisplayManager.teardownExecutor.execute { X11Bridge.destroyPluginUIForDisplay(dispNum) }
-            } else if (!shouldDestroyOnDispose) {
-                Log.i(TAG, "[LIFECYCLE] Keeping X11 display alive (shouldDestroyOnDispose=false)")
-            } else {
-                Log.i(TAG, "[LIFECYCLE] Skipping destroyPluginUI in onDispose - surface destruction in progress, will cleanup in deferred task")
-            }
-            // Do NOT detach/destroy/release here — surfaceDestroyed will run when the view is
-            // torn down; detaching here while HWUI may still use the view causes "pthread_mutex_lock
-            // called on a destroyed mutex" in hwuiTask0. Release is done in surfaceDestroyed.
-        }
+    DisposableEffect(displayNumber) {
+        onDispose { disposed = true }
     }
-
-    // REMOVED: Continuous frame request loop - it was causing unnecessary overhead
-    // and conflicting with touch-triggered frame requests. Now frames are only
-    // requested when touch events occur or when the plugin updates the UI.
 
     key(displayNumber) {
         AndroidView(
@@ -228,7 +199,7 @@ fun PluginX11UiView(
             var weOwnSurface = false
 
             fun doAttachAndCreate(surface: Surface, width: Int, height: Int) {
-                if (attached || width < 100 || height < 100) return
+                if (disposed || attached || width < 100 || height < 100) return
                 attached = true
                 Log.i("AudioLifecycle", "PluginX11UiView attach display=$displayNumber ${width}x$height -> attaching")
                 val rootId = X11Bridge.attachSurfaceToDisplay(displayNumber, surface, width, height)
@@ -239,7 +210,11 @@ fun PluginX11UiView(
                     return
                 }
                 Log.i("AudioLifecycle", "PluginX11UiView attachSurfaceToDisplay ok rootId=$rootId -> nativeBeginCreatePluginUI then create")
-                X11Bridge.beginCreatePluginUI(displayNumber, pluginIndex)
+                // The AndroidView factory can predate a reorder. Capture the current
+                // card's DSP now, before the background startup delay.
+                val request = X11Bridge.beginCreatePluginUI(displayNumber, currentPluginIndex)
+                if (request == 0L) return // an earlier attach is still creating this editor
+                latestCreationRequest = request
                 // Each plugin uses its own X11 display + pluginUI thread, so
                 // createPluginUI calls don't need to be serialized.  Running them
                 // on separate threads avoids the single-threaded executor
@@ -248,13 +223,12 @@ fun PluginX11UiView(
                     Log.i("AudioLifecycle", "PluginX11UiView create thread STARTED display=$displayNumber (ensureX11LibsDir, sleep ${X11_INIT_DELAY_MS}ms, then createPluginUI)")
                     X11Bridge.ensureX11LibsDir(ctx)
                     Thread.sleep(X11_INIT_DELAY_MS)
-                    Log.i("AudioLifecycle", "createPluginUI START pluginIndex=$pluginIndex display=$displayNumber rootId=$rootId thread=${Thread.currentThread().name}")
-                    val ok = X11Bridge.createPluginUI(pluginIndex, displayNumber, rootId)
-                    Log.i("AudioLifecycle", "createPluginUI DONE pluginIndex=$pluginIndex ok=$ok thread=${Thread.currentThread().name}")
+                    Log.i("AudioLifecycle", "createPluginUI START request=$request display=$displayNumber rootId=$rootId thread=${Thread.currentThread().name}")
+                    val ok = X11Bridge.createPluginUI(request, displayNumber, rootId)
+                    Log.i("AudioLifecycle", "createPluginUI DONE request=$request ok=$ok thread=${Thread.currentThread().name}")
                     Handler(Looper.getMainLooper()).postDelayed({
-                        Log.i("X11Debug", "createPluginUI done callback (1ms) thread=${Thread.currentThread().name} ok=$ok pendingDetach=$pendingDetachDisplayNumber")
+                        if (disposed || latestCreationRequest != request) return@postDelayed
                         if (ok) {
-                            isReady = true
                             onUiReady()
                             val sizeArr = X11Bridge.getX11PluginSize(displayNumber)
                             val uiScale = X11Bridge.getX11UIScale(displayNumber)
@@ -265,41 +239,14 @@ fun PluginX11UiView(
                             Log.e(TAG, "Failed to instantiate X11 UI for plugin $pluginIndex")
                             onUiError("Failed to instantiate native plugin UI")
                         }
-                        val toClean = pendingDetachDisplayNumber
-                        if (toClean != null) {
-                            pendingDetachDisplayNumber = null
-                            val displayToClean = toClean
-                            Log.i(TAG, "[LIFECYCLE] createPluginUI done: scheduling DEFERRED cleanup in 2000ms (display=$displayToClean)")
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                Log.i(TAG, "[LIFECYCLE] DEFERRED 2000ms task RUNNING display=$displayToClean thread=${Thread.currentThread().name} -> destroyPluginUI then detachAndDestroy")
-                                try {
-                                    // First destroy only this display's plugin UI (since we skipped it in onDispose)
-                                    // This must happen before detaching the display to ensure proper cleanup order
-                                    X11Bridge.destroyPluginUIForDisplay(displayToClean)
-                                    // Then detach and destroy the display
-                                    X11Bridge.detachAndDestroyX11DisplayIfExists(displayToClean)
-                                    // Release display number AFTER the display is fully destroyed
-                                    X11DisplayManager.releaseDisplay(displayToClean)
-                                    Log.i(TAG, "[LIFECYCLE] DEFERRED cleanup COMPLETED display=$displayToClean")
-                                } catch (t: Throwable) {
-                                    Log.e(TAG, "[LIFECYCLE] DEFERRED cleanup FAILED display=$displayToClean", t)
-                                    // Still release the display on failure to avoid leaking it
-                                    X11DisplayManager.releaseDisplay(displayToClean)
-                                }
-                            }, X11_CLEANUP_DELAY_MS)
-                        } else {
-                            Log.i(TAG, "[LIFECYCLE] createPluginUI done: no pendingDetach, no deferred cleanup needed")
-                        }
                     }, 1)
                 }, "X11Create-$displayNumber").apply { isDaemon = true }.start()
             }
 
             fun doSurfaceDestroyed() {
-                if (attached) {
+                if (attached && !disposed) {
                     Log.i(TAG, "[LIFECYCLE] surfaceDestroyed ENTER display=$displayNumber thread=${Thread.currentThread().name} isAllocated=${X11DisplayManager.isDisplayAllocated(displayNumber)}")
                     attached = false
-                    isReady = false
-                    isSurfaceDestroyed = true  // Mark that surface destruction is in progress
                     // NOTE: Do NOT stop audio engine here. The audio engine shares mutexes
                     // with HWUI threads through the AAudio/Oboe driver. Stopping it destroys
                     // those mutexes and crashes HWUI. The audio engine should keep running.
@@ -333,7 +280,7 @@ fun PluginX11UiView(
                             doAttachAndCreate(surface, width, height)
                         }
                         override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                            if (width > 0 && height > 0) {
+                            if (!disposed && width > 0 && height > 0) {
                                 X11Bridge.setSurfaceSize(displayNumber, width, height)
                                 // When switching to X11, the view may have been created with 0 height (other UI mode).
                                 // Attach and create native UI when we first get a valid size (e.g. after layout with X11 visible).
@@ -356,7 +303,6 @@ fun PluginX11UiView(
                     }
                     setOnTouchListener(buildX11TouchListener(displayNumber))
                 }
-                surfaceViewRef = textureView
                 return@AndroidView textureView
             }
 
@@ -366,7 +312,7 @@ fun PluginX11UiView(
                         Log.i("AudioLifecycle", "PluginX11UiView surfaceCreated display=$displayNumber (waiting for surfaceChanged with size)")
                     }
                     override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                        if (width > 0 && height > 0) X11Bridge.setSurfaceSize(displayNumber, width, height)
+                        if (!disposed && width > 0 && height > 0) X11Bridge.setSurfaceSize(displayNumber, width, height)
                         doAttachAndCreate(holder.surface, width, height)
                     }
                     override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
@@ -376,10 +322,8 @@ fun PluginX11UiView(
                 
                 setOnTouchListener(buildX11TouchListener(displayNumber))
             }
-            surfaceViewRef = surfaceView
             surfaceView
         },
-        update = { surfaceViewRef = it },
         modifier = modifier.fillMaxSize()
     )
     }

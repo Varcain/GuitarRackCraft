@@ -96,17 +96,17 @@ int PluginChain::addPlugin(std::unique_ptr<IPlugin> plugin, int position) {
     }
 }
 
-bool PluginChain::removePlugin(int index) {
+bool PluginChain::removePlugin(IPlugin* target) {
     std::unique_ptr<IPlugin> removedPlugin;
     {
         std::unique_lock lock(chainMutex_);
 
-        if (index < 0 || index >= static_cast<int>(plugins_.size())) {
-            return false;
-        }
-
-        removedPlugin = std::move(plugins_[index]);
-        plugins_.erase(plugins_.begin() + index);
+        auto it = std::find_if(plugins_.begin(), plugins_.end(), [target](const auto& p) {
+            return p.get() == target;
+        });
+        if (it == plugins_.end()) return false;
+        removedPlugin = std::move(*it);
+        plugins_.erase(it);
     }
 
     // Wine VST teardown can block while the helper process exits. Detach first
@@ -299,12 +299,22 @@ IPlugin* PluginChain::getPlugin(int index) {
     return plugins_[index].get();
 }
 
-void PluginChain::setParameter(int pluginIndex, uint32_t portIndex, float value) {
+int PluginChain::tryGetPluginIndex(const IPlugin* plugin) const {
+    std::shared_lock lock(chainMutex_, std::try_to_lock);
+    if (!lock) return -1;
+    for (int i = 0; i < static_cast<int>(plugins_.size()); ++i) {
+        if (plugins_[i].get() == plugin) return i;
+    }
+    return -1;
+}
+
+IPlugin* PluginChain::setParameter(int pluginIndex, uint32_t portIndex, float value) {
     std::shared_lock lock(chainMutex_);
     if (pluginIndex < 0 || pluginIndex >= static_cast<int>(plugins_.size())) {
-        return;
+        return nullptr;
     }
     plugins_[pluginIndex]->setParameter(portIndex, value);
+    return plugins_[pluginIndex].get();
 }
 
 float PluginChain::getParameter(int pluginIndex, uint32_t portIndex) const {

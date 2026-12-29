@@ -82,3 +82,14 @@ gtest_discover_tests(x11_wire_tests)
 if(TARGET x11_xcb_tests)
     gtest_discover_tests(x11_xcb_tests)
 endif()
+
+# Production routing and chain with host doubles for LV2 and display threads.
+add_executable(plugin_ui_tests
+    plugin/TestPluginUIManager.cpp
+    ${CPP_SRC_DIR}/plugin/PluginUIManager.cpp
+    ${CPP_SRC_DIR}/plugin/PluginChain.cpp
+)
+target_include_directories(plugin_ui_tests PRIVATE
+    ${CPP_SRC_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../vsthost_lib/tools/xtest/stubinc)
+target_link_libraries(plugin_ui_tests PRIVATE gtest_main pthread)
+gtest_discover_tests(plugin_ui_tests)

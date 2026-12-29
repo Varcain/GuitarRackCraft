@@ -19,7 +19,6 @@
 
 #include "LV2Plugin.h"
 #include "LV2Utils.h"
-#include "../PluginUIGuard.h"
 #include <android/log.h>
 #include <chrono>
 #include <cmath>
@@ -229,10 +228,10 @@ LV2Plugin::~LV2Plugin() {
     stopWorker();
     deactivate();
     if (instance_) {
-        if (!guitarrackcraft::isCreatingPluginUI()) {
-            std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
-            lilv_instance_free(instance_);
-        }
+        // The UI manager waits for this instance's own editor creation
+        // before removal. Other displays can still be initializing.
+        std::lock_guard<std::mutex> lilvLock(getLilvWorldMutex());
+        lilv_instance_free(instance_);
         instance_ = nullptr;
     }
 }

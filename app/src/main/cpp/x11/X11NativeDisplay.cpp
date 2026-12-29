@@ -5154,17 +5154,36 @@ struct X11NativeDisplay::Impl {
                     }
                     case 10: { /* UnmapWindow (opcode 10) */
                         uint32_t umWid = read32(buf, 4);
+                        bool changed;
                         {
                             std::lock_guard<std::mutex> mapLock(windowMapMutex);
-                            windowManager_.unmapWindow(umWid);
+                            changed = windowManager_.unmapWindow(umWid);
                         }
-                        /* Flip WM_STATE back to WithdrawnState + PropertyNotify
-                         * so wine clears current_state.wm_state via
-                         * handle_wm_state_notify. Mirrors the MapWindow path. */
+                        // Wine can show an overlay via ConfigureWindow alone.
+                        {
+                            std::lock_guard<std::mutex> fbLock(bufferMutex);
+                            auto popIt = popupOverlays.find(umWid);
+                            if (popIt != popupOverlays.end() && popIt->second.mapped) {
+                                popIt->second.mapped = false;
+                                changed = true;
+                                LOGI("X11 popup UNMAP wid=0x%x", umWid);
+                                dirty = true;
+                                dirtyCv.notify_one();
+                            }
+                        }
+                        // An implicit unmap via ChangeProperty can leave our
+                        // synthetic WM_STATE at NormalState until UnmapWindow.
                         {
                             std::lock_guard<std::mutex> lk(wmStateMutex);
-                            wmStateValues[umWid] = 0;  /* WithdrawnState */
+                            auto it = wmStateValues.find(umWid);
+                            if (it != wmStateValues.end() && it->second != 0) {
+                                it->second = 0;  /* WithdrawnState */
+                                changed = true;
+                            }
                         }
+                        // Some clients hide a tooltip on every repaint. Sending
+                        // Expose for an already hidden window loops indefinitely.
+                        if (!changed) break;
                         {
                             uint32_t wmStateAtom = atoms_.intern("WM_STATE", false);
                             uint16_t evtSeq = lastReplySeq_;
@@ -5177,22 +5196,6 @@ struct X11NativeDisplay::Impl {
                             write32(pn, 12, x11Timestamp());
                             pn[16] = 0;
                             sendAllLocked(clientFd, pn, 32);
-                        }
-                        /* Popup overlay goes invisible. The framebuffer
-                         * beneath stays as-is; wine usually sends Expose to
-                         * the editor when the popup goes away, but the
-                         * editor's repaint targets the framebuffer, not the
-                         * popup, so the popup's pixels simply stop being
-                         * composited next frame. */
-                        {
-                            std::lock_guard<std::mutex> fbLock(bufferMutex);
-                            auto popIt = popupOverlays.find(umWid);
-                            if (popIt != popupOverlays.end()) {
-                                popIt->second.mapped = false;
-                                LOGI("X11 popup UNMAP wid=0x%x", umWid);
-                                dirty = true;
-                                dirtyCv.notify_one();
-                            }
                         }
                         /* Send Expose to the top-level plugin window so it repaints
                            over the now-hidden window's stale pixels in the framebuffer.

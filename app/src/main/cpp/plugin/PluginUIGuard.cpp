@@ -19,19 +19,8 @@
 
 #include "PluginUIGuard.h"
 #include "../x11/DisplayState.h"
-#include <atomic>
 
 namespace guitarrackcraft {
-
-static std::atomic<bool> g_anyPluginUiCreating{false};
-
-bool isCreatingPluginUI() {
-    return g_anyPluginUiCreating.load(std::memory_order_acquire);
-}
-
-void setCreatingPluginUI(bool value) {
-    g_anyPluginUiCreating.store(value, std::memory_order_release);
-}
 
 bool isCreatingPluginUIForDisplay(int displayNumber) {
     std::lock_guard<std::mutex> lock(displayStateMutex());

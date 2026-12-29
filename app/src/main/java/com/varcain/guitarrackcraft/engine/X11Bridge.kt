@@ -52,8 +52,8 @@ object X11Bridge {
     fun beginCreatePluginUI(displayNumber: Int, pluginIndex: Int) =
         native.nativeBeginCreatePluginUI(displayNumber, pluginIndex)
 
-    fun createPluginUI(pluginIndex: Int, displayNumber: Int, parentWindowId: Long): Boolean =
-        native.createPluginUI(pluginIndex, displayNumber, parentWindowId)
+    fun createPluginUI(request: Long, displayNumber: Int, parentWindowId: Long): Boolean =
+        native.createPluginUI(request, displayNumber, parentWindowId)
 
     fun destroyPluginUI(pluginIndex: Int) = native.destroyPluginUI(pluginIndex)
     fun destroyPluginUIForDisplay(displayNumber: Int) = native.destroyPluginUIForDisplay(displayNumber)

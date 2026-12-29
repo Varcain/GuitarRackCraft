@@ -128,7 +128,5 @@ int  AHardwareBuffer_recvHandleFromUnixSocket(int, AHardwareBuffer** out) {
 
 /* ---- ../plugin/PluginUIGuard.h : C++ (namespaced) ---- */
 namespace guitarrackcraft {
-bool isCreatingPluginUI() { return false; }
-void setCreatingPluginUI(bool) {}
 bool isCreatingPluginUIForDisplay(int) { return false; }
 } // namespace guitarrackcraft

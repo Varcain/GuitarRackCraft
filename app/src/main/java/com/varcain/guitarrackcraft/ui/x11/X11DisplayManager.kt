@@ -19,9 +19,8 @@
 
 package com.varcain.guitarrackcraft.ui.x11
 
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
+import com.varcain.guitarrackcraft.engine.X11Bridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import java.util.concurrent.Executor
@@ -90,19 +89,20 @@ object X11DisplayManager {
         return -1
     }
 
-    /**
-     * Release a display number back to the pool.
-     * IMPORTANT: Only call this AFTER nativeDetachAndDestroyX11DisplayIfExists() has completed.
-     * Calling this before the display is fully destroyed can cause race conditions where
-     * a new plugin gets the same display number while the old one is still being torn down.
-     */
+    private val releasing = mutableSetOf<Int>()
+
+    /** Only the card or activity that allocated the display releases it.
+     * Keep its number reserved through native cancellation and X11 shutdown. */
     @Synchronized
-    fun releaseDisplay(displayNumber: Int) {
-        val wasAllocated = displayNumber in allocatedDisplays
-        if (allocatedDisplays.remove(displayNumber)) {
-            Log.i(TAG, "[DISPLAY-LIFECYCLE] RELEASED display :$displayNumber - was allocated: $wasAllocated, remaining allocated: ${allocatedDisplays.size}")
-        } else {
-            Log.w(TAG, "[DISPLAY-LIFECYCLE] ATTEMPTED TO RELEASE display :$displayNumber but it was NOT allocated! allocated set size: ${allocatedDisplays.size}")
+    fun teardownAndRelease(displayNumber: Int) {
+        if (displayNumber !in allocatedDisplays || !releasing.add(displayNumber)) return
+        teardownExecutor.execute {
+            X11Bridge.detachAndDestroyX11DisplayIfExists(displayNumber)
+            synchronized(this) {
+                releasing.remove(displayNumber)
+                allocatedDisplays.remove(displayNumber)
+            }
+            Log.i(TAG, "[DISPLAY-LIFECYCLE] RELEASED display :$displayNumber")
         }
     }
 

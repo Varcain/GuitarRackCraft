@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <unordered_map>
 
@@ -34,8 +35,7 @@ struct DisplayState {
     };
 
     Phase phase = Phase::None;
-    int pluginIndex = -1;
-    bool detachPending = false;
+    int64_t creationToken = 0;
 };
 
 // Global display state map and mutex, shared between NativeBridge and PluginUIGuard.

@@ -45,7 +45,8 @@ public:
     void createWindow(uint32_t wid, uint32_t parent, int x, int y, int w, int h);
     void destroyWindow(uint32_t wid);
     void mapWindow(uint32_t wid);
-    void unmapWindow(uint32_t wid);
+    // True only for a mapped-to-unmapped transition.
+    bool unmapWindow(uint32_t wid);
     void configureWindow(uint32_t wid, int x, int y, int w, int h);
     void setEventMask(uint32_t wid, uint32_t mask);
     bool setPositionX(uint32_t wid, int x);
