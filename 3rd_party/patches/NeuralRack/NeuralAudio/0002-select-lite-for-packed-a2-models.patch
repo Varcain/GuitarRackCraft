@@ -1,0 +1,81 @@
+diff --git a/NeuralAudio/CompositeModel.h b/NeuralAudio/CompositeModel.h
+--- a/NeuralAudio/CompositeModel.h
++++ b/NeuralAudio/CompositeModel.h
+@@ -126,4 +126,6 @@
+ 
+ 
++	float PackedModelQuality(const nlohmann::json& config, float defaultQuality);
++
+ 	class ScalableCompositeModel : public CompositeModel
+ 	{
+@@ -140,4 +142,7 @@
+ 				compositeLoadMode = loader->GetCompositeModelLoadMode();
+ 
++				// Inspect the original architecture before child loading can scale its dilations.
++				const float quality = PackedModelQuality(modelJson.at("config"), loader->GetDefaultQualityScaleFactor());
++
+ 				auto& config = modelJson.at("config");
+ 
+@@ -162,5 +167,5 @@
+ 				//SetMaxAudioBufferSize(loader->GetDefaultMaxAudioBufferSize());
+ 
+-				SetQualityScaleFactor(loader->GetDefaultQualityScaleFactor());
++				SetQualityScaleFactor(quality);
+ 
+ 				return true;
+diff --git a/NeuralAudio/NeuralModel.cpp b/NeuralAudio/NeuralModel.cpp
+--- a/NeuralAudio/NeuralModel.cpp
++++ b/NeuralAudio/NeuralModel.cpp
+@@ -14,4 +14,7 @@
+ #include "InternalModel.h"
+ #include "CompositeModel.h"
++#ifdef NAM_ENABLE_A2_FAST
++#include <NAM/wavenet/a2_fast.h>
++#endif
+ 
+ namespace NeuralAudio
+@@ -325,4 +328,44 @@
+ 	}
+ 
++#ifdef NAM_ENABLE_A2_FAST
++	static bool IsPackedA2WaveNet(const nlohmann::json& model, int expectedChannels)
++	{
++		if (model.at("architecture") != "WaveNet")
++			return false;
++
++		// Match the generic WaveNet defaults without modifying the model being loaded.
++		auto config = model.at("config");
++		if (!config.contains("layers") || config.at("layers").size() != 1)
++			return false;
++
++		auto& layer = config.at("layers").at(0);
++		if (!layer.contains("layer1x1"))
++			layer["layer1x1"] = {{"active", true}, {"groups", 1}};
++		if (!layer.contains("bottleneck"))
++			layer["bottleneck"] = layer.at("channels");
++
++		int channels = 0;
++		return nam::wavenet::a2_fast::is_a2_shape(config, &channels) && channels == expectedChannels;
++	}
++#endif
++
++	float PackedModelQuality(const nlohmann::json& config, float defaultQuality)
++	{
++#ifdef NAM_ENABLE_A2_FAST
++		const auto& models = config.at("submodels");
++		if (!models.is_array() || models.size() != 2)
++			return defaultQuality;
++
++		// Standard A2 packs a 3-channel Lite and an 8-channel Full WaveNet.
++		const auto& lite = models.at(0);
++		const auto& full = models.at(1);
++		if (lite.at("max_value") == 0.5 && full.at("max_value") == 1.0
++			&& IsPackedA2WaveNet(lite.at("model"), 3) && IsPackedA2WaveNet(full.at("model"), 8))
++			return 0.25f;
++#endif
++
++		return defaultQuality;
++	}
++
+ 	NeuralModel* NeuralModelLoader::CreateFromFile(const std::filesystem::path& modelPath, bool doPrewarm)
+ 	{
