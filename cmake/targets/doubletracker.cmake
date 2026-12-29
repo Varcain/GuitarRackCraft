@@ -49,6 +49,8 @@ grc_write_if_changed("${_dt_assets}/manifest.ttl"
 # Generate C++ from Faust DSP using lv2.cpp architecture.
 # The -i flag inlines all .dsp library imports AND faust C++ headers.
 find_program(FAUST faust REQUIRED)
+execute_process(COMMAND "${FAUST}" -archdir OUTPUT_VARIABLE _dt_arch
+    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 
 set(_dt_dsp "${_dt_src}/dsp/doubletracker.dsp")
 set(_dt_cpp "${_dt_gen}/doubletracker.cpp")
@@ -56,7 +58,7 @@ set(_dt_cpp "${_dt_gen}/doubletracker.cpp")
 add_custom_command(
     OUTPUT "${_dt_cpp}"
     COMMAND ${FAUST} -i
-        -a /usr/share/faust/lv2.cpp
+        -a "${_dt_arch}/lv2.cpp"
         -cn doubletracker
         -ftz 1
         -o "${_dt_cpp}"
@@ -69,7 +71,7 @@ add_custom_command(
         -P "${CMAKE_CURRENT_LIST_DIR}/../inject_arm64_ftz.cmake"
     # The generated code also changes with the faust binary (a host upgrade
     # brings its own libraries, which -i inlines) and the architecture file.
-    DEPENDS "${_dt_dsp}" "${FAUST}" /usr/share/faust/lv2.cpp
+    DEPENDS "${_dt_dsp}" "${FAUST}" "${_dt_arch}/lv2.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/../inject_arm64_ftz.cmake"
     COMMENT "Generating doubletracker C++ from Faust DSP (lv2.cpp architecture)"
 )

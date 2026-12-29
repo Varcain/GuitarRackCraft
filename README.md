@@ -25,9 +25,26 @@ It also includes **experimental** support for hosting Windows VST2/VST3 plugins 
 - Android 8.0+ (API 26), arm64-v8a
 - JDK 17
 - Android SDK (API 35, NDK 27.2.12479018, CMake 3.22.1)
-- System packages: `ninja-build meson python3 python3-mako pkg-config autoconf automake libtool gettext patch cmake flex bison ocaml ocamlbuild ocaml-findlib libnum-ocaml-dev`
+- System packages: `ninja-build meson python3 python3-mako python3-numpy libboost-dev pkg-config autoconf automake libtool gettext patch cmake flex bison ocaml ocamlbuild ocaml-findlib libnum-ocaml-dev`
+- Faust with the `cpp` and `ocpp` backends and `-lazyselect` support for Racktifier. CI uses Faust 2.95.5.
 
-`./build.sh check` verifies the host tools and the pinned NDK.
+If your distribution ships an older Faust, install the same release as CI before configuring the native build. The script needs curl, CMake, Ninja and a C++17 compiler.
+
+```bash
+scripts/ci/install-faust.sh "$HOME/.local/opt/faust"
+export PATH="$HOME/.local/opt/faust/bin:$PATH"
+./build.sh check
+```
+
+`./build.sh check` verifies the host tools on `PATH` and the pinned NDK. On a fresh checkout, follow the [build steps](#build) below. The full build applies the submodule patches before configuring CMake.
+
+If you already configured the native build with an older Faust, CMake remembers its path. After exporting the new `PATH`, refresh the submodules and patches, clear the cached compiler path, and rebuild.
+
+```bash
+./build.sh patch
+cmake --preset android-arm64 -S cmake -UFAUST -DX11_ONLY=OFF
+./build.sh native
+```
 
 ## Build
 

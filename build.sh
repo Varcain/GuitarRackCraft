@@ -53,9 +53,24 @@ USAGE
 do_check() {
     local problems=0 tool ver need
 
-    for tool in cmake ninja meson pkg-config python3 git patch make autoreconf libtoolize; do
+    for tool in cmake ninja meson pkg-config python3 faust git patch make autoreconf libtoolize; do
         command -v "$tool" > /dev/null || { echo "missing: $tool" >&2; problems=1; }
     done
+    if command -v faust > /dev/null; then
+        # Help lists -lazyselect even when the ocpp backend was compiled out.
+        if ! ver="$(faust --version 2>&1)" || [[ "$ver" != *"DSP to C++"* || "$ver" != *"DSP to old C++"* ]]; then
+            echo "Faust needs both cpp and ocpp backends. See README.md for setup." >&2
+            problems=1
+        fi
+        if ! faust --help 2>&1 | grep -F -- '-lazyselect' > /dev/null; then
+            echo "Faust lacks -lazyselect (required by Racktifier). See README.md for setup." >&2
+            problems=1
+        fi
+    fi
+    if command -v python3 > /dev/null && ! python3 -c 'import numpy' 2>/dev/null; then
+        echo "missing: NumPy for python3 (generates Racktifier tables)" >&2
+        problems=1
+    fi
     for tool in ocaml ocamlbuild; do
         if ! command -v "$tool" > /dev/null; then
             if [ -f "$PROJECT_ROOT/build/fftw3-codelets/generated.tar" ]; then

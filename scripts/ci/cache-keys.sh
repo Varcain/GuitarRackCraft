@@ -77,7 +77,7 @@ key[hosts]="hosts-$os-$(
 # everything it reads, and every 3rd_party submodule commit HEAD pins (from the
 # tree, so it doesn't matter which are initialised).
 key[native]="native-$os-$(hash build.sh cmake 3rd_party/patches config scripts/apply-patches.sh \
-    plugin_descriptions.json)-$(git ls-tree -r HEAD 3rd_party | awk '$2 == "commit"' | h16)"
+    scripts/ci/install-faust.sh plugin_descriptions.json)-$(git ls-tree -r HEAD 3rd_party | awk '$2 == "commit"' | h16)"
 
 names=("$@")
 [ ${#names[@]} -gt 0 ] || names=(llvm llvm_android winedeps x11 wine fex dxvk mesa turnip adrenotools hosts native)

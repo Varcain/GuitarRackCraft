@@ -189,6 +189,7 @@ EXTERNALS = [
     ("FatFrog",            ["FatFrog.lv2/FatFrog/plugin", "FatFrog.lv2"]),
     ("Neuralrack",         ["NeuralRack/NeuralRack/lv2", "NeuralRack"]),
     ("doubletracker",      ["doubletracker.lv2"]),
+    ("racktifier",         ["Racktifier.lv2/lv2", "Racktifier.lv2"]),
     ("PreAmps",            ["ModularAmpToolKit.lv2/PreAmps"]),
     ("PowerAmps",          ["ModularAmpToolKit.lv2/PowerAmps"]),
     ("PreAmpImpulses",     ["ModularAmpToolKit.lv2/PreAmpImpulses"]),

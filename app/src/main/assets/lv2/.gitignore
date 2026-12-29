@@ -10,3 +10,6 @@
 # Track screenshot and thumbnail assets
 !screenshot-*.png
 !thumbnail-*.png
+
+# Racktifier ships its own thumbnail, copied from the upstream submodule.
+/racktifier.lv2/modgui/thumbnail-racktifier.png

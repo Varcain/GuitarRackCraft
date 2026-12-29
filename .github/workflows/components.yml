@@ -66,7 +66,7 @@ env:
     fonts-liberation fonts-dejavu
   NATIVE_APT: >-
     gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-x86-64
-    ocaml ocamlbuild ocaml-findlib libnum-ocaml-dev faust libboost-dev ccache
+    ocaml ocamlbuild ocaml-findlib libnum-ocaml-dev libboost-dev ccache
 
 jobs:
   keys:
@@ -582,9 +582,12 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends $COMMON_APT $X11_APT $NATIVE_APT
+          sudo apt-get install -y --no-install-recommends $COMMON_APT $X11_APT $NATIVE_APT python3-numpy
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_NATIVE}"
+      - name: Install Faust for LV2 plugins
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci/install-faust.sh "$RUNNER_TEMP/faust"
       - name: Restore X11 sysroot
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4

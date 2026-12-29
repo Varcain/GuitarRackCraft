@@ -19,7 +19,8 @@
         if (!symbol || !portMap[symbol]) return;
         var meta = portMap[symbol];
         var value = AndroidHost.getParameter(symbol);
-        if (value === 0 && meta['default'] !== 0) value = meta['default'];
+        // Zero can be a saved setting even when the port defaults to another value.
+        if (value === 0 && (meta.min > 0 || meta.max < 0)) value = meta['default'];
 
         el._modSymbol = symbol;
         el._modMeta = meta;
@@ -104,7 +105,9 @@
         // Some plugins use lv2:integer + lv2:enumeration with 0/1 range instead.
         // Use a local flag — don't mutate meta.toggle since the bypass detector
         // uses it to find the actual bypass port.
-        var isToggleElement = meta.toggle ||
+        // Cycle sprites have one horizontal frame per consecutive integer value.
+        el._modIsCycle = el.getAttribute('mod-widget') === 'cycle' && meta.max > meta.min;
+        var isToggleElement = el._modIsCycle || meta.toggle ||
                               el.classList.contains('mod-on-off-image') ||
                               el.classList.contains('mod-switch-image') ||
                               el.getAttribute('mod-widget') === 'switch';
@@ -123,12 +126,18 @@
         }
 
         if (isToggleElement) {
-            // Toggle port: click to switch on/off
+            // Click to toggle or advance one switch position.
             updateToggleVisual(el);
             function onToggle(e) {
                 e.preventDefault();
                 e.stopPropagation();
-                var newVal = el._modValue > 0.5 ? meta.min : meta.max;
+                var newVal;
+                if (el._modIsCycle) {
+                    var position = cyclePosition(el);
+                    newVal = position >= meta.max ? meta.min : position + 1;
+                } else {
+                    newVal = el._modValue > 0.5 ? meta.min : meta.max;
+                }
                 el._modValue = newVal;
                 updateToggleVisual(el);
                 AndroidHost.setParameter(symbol, newVal);
@@ -248,7 +257,16 @@
         };
     });
 
+    function cyclePosition(el) {
+        return Math.max(el._modMeta.min, Math.min(el._modMeta.max, Math.round(el._modValue)));
+    }
+
     function updateToggleVisual(el) {
+        if (el._modIsCycle) {
+            var meta = el._modMeta;
+            el.style.backgroundPosition = (100 * (cyclePosition(el) - meta.min) / (meta.max - meta.min)) + '% center';
+            return;
+        }
         var isOn = el._modValue > 0.5;
         // For mod-on-off-image sprite: on = second frame, off = first frame
         // Sprites are horizontal strips; each frame is one element-width wide.

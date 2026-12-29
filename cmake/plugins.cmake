@@ -76,3 +76,4 @@ grc_plugin(fatfrog        PACK brummer AUTHOR brummer10   BUNDLES FatFrog)
 
 # Our own
 grc_plugin(doubletracker  PACK gx      AUTHOR Varcain     BUNDLES doubletracker)
+grc_plugin(racktifier     PACK gx      AUTHOR Varcain     BUNDLES racktifier)

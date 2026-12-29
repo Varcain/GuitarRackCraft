@@ -158,3 +158,6 @@
 [submodule "vsthost_lib/external/Vulkan-Loader"]
 	path = vsthost_lib/external/Vulkan-Loader
 	url = https://github.com/KhronosGroup/Vulkan-Loader.git
+[submodule "3rd_party/Racktifier.lv2"]
+	path = 3rd_party/Racktifier.lv2
+	url = https://github.com/Varcain/Racktifier.lv2

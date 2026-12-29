@@ -57,6 +57,7 @@ Local modifications are stored as numbered patch files in `patches/<submodule>/`
 | Submodule | Description |
 |-----------|-------------|
 | **doubletracker.lv2** | Guitar double-track emulation |
+| **Racktifier.lv2** | High-gain guitar amplifier simulator |
 
 ## Audio / Math
 
