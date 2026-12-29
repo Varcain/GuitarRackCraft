@@ -1,235 +1,438 @@
 diff --git a/NeuralRack/engine/NeuralModelLoader.cpp b/NeuralRack/engine/NeuralModelLoader.cpp
-index 214b65b..1c7b4aa 100644
 --- a/NeuralRack/engine/NeuralModelLoader.cpp
 +++ b/NeuralRack/engine/NeuralModelLoader.cpp
-@@ -21,6 +21,7 @@ NeuralModelLoader::NeuralModelLoader(std::condition_variable *Sync)
-     phaseOffset = 0;
-     isInited = false;
-     ready.store(false, std::memory_order_release);
-+    computing.store(false, std::memory_order_release);
-     do_ramp.store(false, std::memory_order_release);
-     do_ramp_down.store(false, std::memory_order_release);
+@@ -35,6 +35,7 @@
  }
-@@ -79,8 +80,13 @@ void NeuralModelLoader::compute(int count, float *input0, float *output0) {
+ 
+ void NeuralModelLoader::setMaxBufferSize(int maxSize) {
++    std::lock_guard<std::mutex> guard(modelMutex);
+     neuralLoader.SetDefaultMaxAudioBufferSize(maxSize);
+     if (model) model->SetMaxAudioBufferSize(maxSize);
+     maxBufferSize = maxSize;
+@@ -65,6 +66,8 @@
+ }
+ 
+ void NeuralModelLoader::normalize(uint32_t count, float *buf) {
++    std::unique_lock<std::mutex> guard(modelMutex, std::try_to_lock);
++    if (!guard) return;
+     if (!model) return;
+     if (nGain != 1.0) {
+         for (uint32_t i0 = 0; i0 < count; i0 = i0 + 1) {
+@@ -74,6 +77,7 @@
+ }
+ 
+ int NeuralModelLoader::getPhaseOffset() {
++    std::lock_guard<std::mutex> guard(modelMutex);
+ 
+     if (model) {
+         int32_t size = 8192;
+@@ -118,6 +122,8 @@
      if (output0 != input0)
          memcpy(output0, input0, count*sizeof(float));
  
-+    // Mark as computing - prevents loadModel() from deleting model while we use it.
-+    // seq_cst ensures: if we see ready==true, then loadModel() must see computing==true
-+    // before it proceeds to delete the model.
-+    computing.store(true, std::memory_order_seq_cst);
-+
++    std::unique_lock<std::mutex> guard(modelMutex, std::try_to_lock);
++    if (!guard) return;
      // process model
--    if (model && ready.load(std::memory_order_acquire)) {
-+    if (model && ready.load(std::memory_order_seq_cst)) {
+     if (model && ready.load(std::memory_order_acquire)) {
  
-         float buf[count];
-         memcpy(buf, output0, count*sizeof(float));
-@@ -125,6 +131,10 @@ void NeuralModelLoader::compute(int count, float *input0, float *output0) {
-             }
-         }
-     }
-+
-+    // Done using model - safe for loadModel() to proceed with deletion
-+    computing.store(false, std::memory_order_seq_cst);
-+
-     if (do_ramp_down.load(std::memory_order_acquire)) {
-         for (int i = 0; i < count; i++) {
-             if (ramp_down > 0.0) {
-@@ -143,12 +153,18 @@ bool NeuralModelLoader::loadModel() {
-         if (model) {
-             do_ramp_down.store(true, std::memory_order_release);
-             std::unique_lock<std::mutex> lkr(WMutex);
--            SyncIntern.wait_for(lkr, std::chrono::milliseconds(60));
-+            SyncIntern.wait_for(lkr, std::chrono::milliseconds(200));
-         }
-         //fprintf(stderr, "Load file %s\n", modelFile.c_str());
--        ready.store(false, std::memory_order_release);
-+        ready.store(false, std::memory_order_seq_cst);
+@@ -172,6 +178,7 @@
+         ready.store(false, std::memory_order_release);
          std::unique_lock<std::mutex> lk(WMutex);
--        SyncWait->wait_for(lk, std::chrono::milliseconds(60));
-+        SyncWait->wait_for(lk, std::chrono::milliseconds(200));
-+        // Spin-wait until compute() is no longer accessing the model.
-+        // After ready=false (seq_cst), any new compute() call won't enter
-+        // the model section. We just need to wait for any in-flight call.
-+        while (computing.load(std::memory_order_seq_cst)) {
-+            std::this_thread::yield();
-+        }
+         SyncWait->wait_for(lk, std::chrono::milliseconds(60));
++        std::lock_guard<std::mutex> guard(modelMutex);
          if (model != nullptr) {
              delete model;
              model = nullptr;
-@@ -216,8 +232,11 @@ bool NeuralModelLoader::loadModel() {
- // non rt callback
- void NeuralModelLoader::unloadModel() {
+@@ -222,6 +229,7 @@
      std::unique_lock<std::mutex> lk(WMutex);
--    ready.store(false, std::memory_order_release);
--    SyncWait->wait_for(lk, std::chrono::milliseconds(160));
-+    ready.store(false, std::memory_order_seq_cst);
-+    SyncWait->wait_for(lk, std::chrono::milliseconds(200));
-+    while (computing.load(std::memory_order_seq_cst)) {
-+        std::this_thread::yield();
-+    }
+     ready.store(false, std::memory_order_release);
+     SyncWait->wait_for(lk, std::chrono::milliseconds(160));
++    std::lock_guard<std::mutex> guard(modelMutex);
      if (model != nullptr) {
          delete model;
          model = nullptr;
 diff --git a/NeuralRack/engine/NeuralModelLoader.h b/NeuralRack/engine/NeuralModelLoader.h
-index c443029..3767c08 100644
 --- a/NeuralRack/engine/NeuralModelLoader.h
 +++ b/NeuralRack/engine/NeuralModelLoader.h
-@@ -17,6 +17,7 @@
- #include <mutex>
- #include <cstring>
- #include <condition_variable>
-+#include <thread>
+@@ -55,6 +55,8 @@
+     float                           ramp_div;
  
- #include "NeuralModel.h"
+     bool                            isInited;
++    // The audio thread skips a busy model instead of waiting for the loader.
++    std::mutex                      modelMutex;
+     std::mutex                      WMutex;
+     std::condition_variable*        SyncWait;
+     std::condition_variable         SyncIntern;
+diff --git a/NeuralRack/engine/ParallelThread.h b/NeuralRack/engine/ParallelThread.h
+--- a/NeuralRack/engine/ParallelThread.h
++++ b/NeuralRack/engine/ParallelThread.h
+@@ -224,6 +224,16 @@
+         return getState();
+     }
  
-@@ -36,6 +37,7 @@ private:
-     gx_resample::FixedRateResampler smp;
- 
-     std::atomic<bool>               ready;
-+    std::atomic<bool>               computing;
-     std::atomic<bool>               do_ramp;
-     std::atomic<bool>               do_ramp_down;
- 
++    // A timeout can clear pWait before the worker releases its buffer.
++    bool hasPendingCall() const noexcept {
++        return clientCall.load(std::memory_order_acquire);
++    }
++
++    // For non-audio callers releasing resources used by the worker.
++    void drain() const noexcept {
++        while (hasPendingCall()) std::this_thread::yield();
++    }
++
+     // notify the thread that work is to be done
+     inline void runProcess() noexcept {
+         clientCall.store(true, std::memory_order_release);
 diff --git a/NeuralRack/engine/engine.h b/NeuralRack/engine/engine.h
-index 43c2687..0fdb944 100644
 --- a/NeuralRack/engine/engine.h
 +++ b/NeuralRack/engine/engine.h
-@@ -161,6 +161,7 @@ private:
+@@ -121,8 +121,10 @@
+     int32_t                      rt_policy;
+     uint32_t                     bypass;
+     uint32_t                     s_rate;
+-    uint32_t                     bufsize;
++    std::atomic<uint32_t>        bufsize;
+     uint32_t                     buffersize;
++    uint32_t                     parFrames;
++    std::mutex                   bufferMutex;
+     uint32_t                     eqPos;
+     uint32_t                     eqOnOff;
+     uint32_t                     ngOnOff;
+@@ -167,7 +169,9 @@
+     float*                       bufferoutput0;
      float*                       bufferoutput1;
      float*                       bufferinput0;
-     float*                       _bufb;
-+    uint32_t                     _bufbSize;
+-    float*                       _bufb;
++    // The worker can outlive processDsp() on a timeout.
++    float                        convBuffer[8192];
++    uint32_t                     convFrames;
  
+     float                        phasecor_;
      double                       fRec0[2];
-     double                       fRec3[2];
-@@ -198,7 +199,8 @@ inline Engine::Engine() :
+@@ -181,10 +185,10 @@
+ 
+     inline void processConv1();
+     inline void processBuffer();
+-    inline void processSlotB(float* output);
++    inline void processSlotB(uint32_t count, float* output);
+     inline void processEQ(uint32_t n_samples, float* output);
+     inline void processBufferedSlotB();
+-    inline void processDsp(uint32_t n_samples, float* output, float* output1);
++    inline void processDsp(uint32_t n_samples, float* output, float* output1, bool background = false);
+     static bool endsWith(const std::string& str, const std::string& suffix);
+     inline void setModel(NeuralModelLoader *slot,
+                 std::string *file, std::atomic<bool> *set);
+@@ -209,7 +213,7 @@
      bufferoutput0(NULL),
      bufferoutput1(NULL),
      bufferinput0(NULL),
 -    _bufb(0) {
-+    _bufb(NULL),
-+    _bufbSize(0) {
++    convFrames(0) {
          bufsize = 0;
          buffersize = 0;
          phaseOffset = 0;
-@@ -243,6 +245,7 @@ inline Engine::~Engine(){
+@@ -251,8 +255,8 @@
+ 
+ inline Engine::~Engine(){
+     xrworker.stop();
++    par.stop();
+     pro.stop();
+-    par.stop();
+ 
      delete[] bufferoutput0;
      delete[] bufferoutput1;
-     delete[] bufferinput0;
-+    delete[] _bufb;
- 
-     dcb->del_instance(dcb);
-     peq->del_instance(peq);
-@@ -316,10 +319,13 @@ inline void Engine::setEQPos(uint32_t eqPosition) {
+@@ -339,10 +343,10 @@
  inline void Engine::setModel(NeuralModelLoader *slot,
                  std::string *file, std::atomic<bool> *set) {
      if ((*file).compare(slot->getModelFile()) != 0) {
-+        // Disable compute() for this slot BEFORE loading so the audio thread
-+        // won't call slot->compute() while the model is being replaced.
 +        set->store(false, std::memory_order_release);
          slot->setModelFile(*file);
          if (!slot->loadModel()) {
              *file = "None";
 -            set->store(false, std::memory_order_release);
-+            // set already false
          } else {
              set->store(true, std::memory_order_release);
          }
-@@ -370,6 +376,8 @@ void Engine::do_work_mono() {
+@@ -401,19 +405,33 @@
+         setModel(&slotA, &model_file, &_neuralA);
+         setModel(&slotB, &model_file1, &_neuralB);
+     }
++    // _execute prevents new IR jobs. Wait for any callback that passed
++    // that check and for both worker stages before resetting a convolver.
++    const int irSlots = _cd.load(std::memory_order_acquire);
++    if (irSlots) {
++        std::lock_guard<std::mutex> guard(bufferMutex);
++        par.drain();
++        pro.drain();
++    }
+     // set ir files
+-    if (_cd.load(std::memory_order_acquire) == 1) {
++    if (irSlots == 1) {
+         setIRFile(&conv, &ir_file);
+-    } else if (_cd.load(std::memory_order_acquire) == 2) {
++    } else if (irSlots == 2) {
+         setIRFile(&conv1, &ir_file1);
+-    } else if (_cd.load(std::memory_order_acquire) > 2) {
++    } else if (irSlots > 2) {
+         setIRFile(&conv, &ir_file);
+         setIRFile(&conv1, &ir_file1);
+     }
      
      // init buffer for background processing
-     if (buffersize < bufsize) {
-+        // Mark buffers invalid BEFORE freeing so the audio thread won't use them
+-    if (buffersize < bufsize) {
+-        buffersize = bufsize * 2;
++    const uint32_t requested = bufsize.load(std::memory_order_acquire);
++    std::lock_guard<std::mutex> guard(bufferMutex);
++    if (buffersize < requested) {
 +        bufferIsInit.store(false, std::memory_order_release);
-         buffersize = bufsize * 2;
++        // No new audio callback can dispatch work while we own bufferMutex.
++        // A timed-out job may still be using the old arrays.
++        par.drain();
++        buffersize = requested * 2;
          delete[] bufferoutput0;
          bufferoutput0 = NULL;
-@@ -383,12 +391,18 @@ void Engine::do_work_mono() {
+         bufferoutput0 = new float[buffersize];
+@@ -426,11 +444,11 @@
          bufferinput0 = NULL;
          bufferinput0 = new float[buffersize];
          memset(bufferinput0, 0, buffersize*sizeof(float));
-+        delete[] _bufb;
-+        _bufb = NULL;
-+        _bufbSize = buffersize;
-+        _bufb = new float[_bufbSize];
-+        memset(_bufb, 0, _bufbSize*sizeof(float));
-         par.setTimeOut(std::max(100,static_cast<int>((bufsize/(s_rate*0.000001))*0.1)));
+-        par.setTimeOut(std::max(100,static_cast<int>((bufsize/(s_rate*0.000001))*0.1)));
 -        bufferIsInit.store(true, std::memory_order_release);
++        par.setTimeOut(std::max(100,static_cast<int>((requested/(s_rate*0.000001))*0.1)));
          // set wait function time out for parallel processor thread
-         pro.setTimeOut(std::max(100,static_cast<int>((bufsize/(s_rate*0.000001))*0.1)));
-         slotA.setMaxBufferSize(bufsize * 2);
-         slotB.setMaxBufferSize(bufsize * 2);
-+        // Mark buffers valid AFTER all setup is complete
-+        bufferIsInit.store(true, std::memory_order_release);
-     }
+-        pro.setTimeOut(std::max(100,static_cast<int>((bufsize/(s_rate*0.000001))*0.1)));
+-    }
++        pro.setTimeOut(std::max(100,static_cast<int>((requested/(s_rate*0.000001))*0.1)));
++    }
++    bufferIsInit.store(buffersize != 0, std::memory_order_release);
      // set flag that work is done ready
      _execute.store(false, std::memory_order_release);
-@@ -543,15 +557,22 @@ inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1
-     // set buffer for stereo output
-     float bufa[n_samples];
-     memcpy(bufa, output, n_samples*sizeof(float));
--    float bufb[n_samples];
--    memcpy(bufb, output, n_samples*sizeof(float));
-+    // _bufb is heap-allocated so the parallel conv1 thread can safely write
-+    // to it even if processWait() times out (no stack use-after-free).
-+    if (!_bufb || _bufbSize < n_samples) {
-+        delete[] _bufb;
-+        _bufbSize = n_samples * 2;
-+        _bufb = new float[_bufbSize];
-+        memset(_bufb, 0, _bufbSize * sizeof(float));
-+    }
-+    memcpy(_bufb, output, n_samples*sizeof(float));
-     bufsize = n_samples;
--
-     // process conv1 in parallel thread
--    _bufb = bufb;
-+    bool conv1Parallel = false;
-     if (!_execute.load(std::memory_order_acquire) && conv1.is_runnable()) {
-         if (pro.getProcess()) {
-             pro.runProcess();
-+            conv1Parallel = true;
-         } else {
-             XrunCounter += 1;
-             _notify_ui.store(true, std::memory_order_release);
-@@ -562,8 +583,13 @@ inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1
-     if (!_execute.load(std::memory_order_acquire) && conv.is_runnable())
-         conv.compute(n_samples, bufa, bufa);
+     // set flag that GUI need information about changed state
+@@ -440,24 +458,24 @@
+ // process second convolver in parallel thread
+ inline void Engine::processConv1() {
+     if (_neuralD.load(std::memory_order_acquire)) {
+-        slotD.compute(bufsize, _bufb, _bufb);
++        slotD.compute(convFrames, convBuffer, convBuffer);
+     } else if (conv1.is_runnable()) {
+-        conv1.compute(bufsize, _bufb, _bufb);
++        conv1.compute(convFrames, convBuffer, convBuffer);
+     }
+ }
  
-+    // process conv1 sequentially if parallel wasn't possible
-+    if (!conv1Parallel && !_execute.load(std::memory_order_acquire) && conv1.is_runnable()) {
-+        conv1.compute(n_samples, _bufb, _bufb);
-+    }
-+
-     // wait for parallel processed conv1 when needed
--    if (!_execute.load(std::memory_order_acquire) && conv1.is_runnable()) {
-+    if (conv1Parallel) {
-         if (!pro.processWait()) {
+ // process dsp in buffered in a background thread
+ inline void Engine::processBuffer() {
+-    processDsp(bufsize, bufferoutput0, bufferoutput1);
++    processDsp(parFrames, bufferoutput0, bufferoutput1, true);
+ }
+ 
+ // process slotB
+-inline void Engine::processSlotB(float* output) {
++inline void Engine::processSlotB(uint32_t count, float* output) {
+     double fSlow4 = 0.0010000000000000009 * std::pow(1e+01, 0.05 * double(inputGain1));
+     double fSlow2 = 0.0010000000000000009 * std::pow(1e+01, 0.05 * double(outputGain1));
+     // process input volume slot B
+     if (_neuralB.load(std::memory_order_acquire)) {
+-        for (uint32_t i0 = 0; i0 < bufsize; i0 = i0 + 1) {
++        for (uint32_t i0 = 0; i0 < count; i0 = i0 + 1) {
+             fRec4[0] = fSlow4 + 0.999 * fRec4[1];
+             output[i0] = float(double(output[i0]) * fRec4[0]);
+             fRec4[1] = fRec4[0];
+@@ -466,13 +484,13 @@
+ 
+     // process slot B
+     if (_neuralB.load(std::memory_order_acquire)) {
+-        slotB.compute(bufsize, output, output);
+-        if (normSlotB) slotB.normalize(bufsize, output);
++        slotB.compute(count, output, output);
++        if (normSlotB) slotB.normalize(count, output);
+     }
+ 
+     // process output volume slot B
+     if (_neuralB.load(std::memory_order_acquire)) {
+-        for (uint32_t i0 = 0; i0 < bufsize; i0 = i0 + 1) {
++        for (uint32_t i0 = 0; i0 < count; i0 = i0 + 1) {
+             fRec2[0] = fSlow2 + 0.999 * fRec2[1];
+             output[i0] = float(double(output[i0]) * fRec2[0]);
+             fRec2[1] = fRec2[0];
+@@ -482,14 +500,14 @@
+ 
+ // process slotB in buffered in a background thread
+ inline void Engine::processBufferedSlotB() {
+-    processSlotB(bufferoutput0);
++    processSlotB(parFrames, bufferoutput0);
+ }
+ 
+ inline void Engine::processEQ(uint32_t n_samples, float* output) {
+     peq->compute(n_samples, output, output);
+ }
+ 
+-inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1)
++inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1, bool background)
+ {
+     if(n_samples<1) return;
+     // basic bypass
+@@ -541,30 +559,16 @@
+     if (eqOnOff && (_eqPos.load(std::memory_order_acquire) == 1)) 
+         processEQ(n_samples, output);
+ 
+-    if ((buffered == 1.0) && bufferIsInit.load(std::memory_order_acquire)) {
+-        // avoid buffer overflow on frame size change
+-        if (buffersize < n_samples) {
+-            if (!_execute.exchange(true, std::memory_order_acq_rel)) {
+-                bufsize = n_samples;
+-                bufferIsInit.store(false, std::memory_order_release);
+-                xrworker.runProcess();
+-            }
+-            return;
+-        }
++    if (!background && (buffered == 1.0) && bufferIsInit.load(std::memory_order_acquire)) {
+         par.setProcessor(1);
+-        // get the buffer from previous process
+-        if (!par.processWait()) {
+-            XrunCounter += 1;
+-            _notify_ui.store(true, std::memory_order_release);
+-        }
+         // copy incoming data to internal input buffer
+         memcpy(bufferinput0, output, n_samples*sizeof(float));
+ 
+-        bufsize = n_samples;
++        parFrames = n_samples;
+         // copy processed data from last circle to output
+-        memcpy(output, bufferoutput0, bufsize*sizeof(float));
++        memcpy(output, bufferoutput0, n_samples*sizeof(float));
+         // copy internal input buffer to process buffer for next circle
+-        memcpy(bufferoutput0, bufferinput0, bufsize*sizeof(float));
++        memcpy(bufferoutput0, bufferinput0, n_samples*sizeof(float));
+ 
+         // process data in background thread
+         if (par.getProcess()) par.runProcess();
+@@ -574,7 +578,7 @@
+         }
+         latency = n_samples;
+     } else {
+-        processSlotB(output);
++        processSlotB(n_samples, output);
+         if (!buffered) latency = 0.0;
+     }
+ 
+@@ -590,17 +594,24 @@
+     memcpy(bufa, output, n_samples*sizeof(float));
+     float bufb[n_samples];
+     memcpy(bufb, output, n_samples*sizeof(float));
+-    bufsize = n_samples;
+ 
+     // process conv1 or slotD in parallel thread
+-    _bufb = bufb;
+-    if (!_execute.load(std::memory_order_acquire) && (conv1.is_runnable() || 
+-                                _neuralD.load(std::memory_order_acquire))) {
+-        if (pro.getProcess()) {
+-            pro.runProcess();
+-        } else {
++    bool dispatched = false;
++    if (!_execute.load(std::memory_order_acquire) &&
++        (conv1.is_runnable() || _neuralD.load(std::memory_order_acquire))) {
++        if (pro.hasPendingCall()) {
++            // Previous block still running. Leave its storage untouched.
              XrunCounter += 1;
              _notify_ui.store(true, std::memory_order_release);
-@@ -580,7 +606,7 @@ inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1
-         // IRoutputGain1
-         for (uint32_t i0 = 0; i0 < n_samples; i0 = i0 + 1) {
-             fRec5[0] = fSlow5 + 0.999 * fRec5[1];
--            output1[i0] = bufb[i0] * fRec5[0];
-+            output1[i0] = _bufb[i0] * fRec5[0];
-             fRec5[1] = fRec5[0];
++        } else if (n_samples <= sizeof(convBuffer) / sizeof(float) && pro.getProcess()) {
++            memcpy(convBuffer, bufb, n_samples * sizeof(float));
++            convFrames = n_samples;
++            pro.runProcess();
++            dispatched = true;
++        } else if (_neuralD.load(std::memory_order_acquire)) {
++            slotD.compute(n_samples, bufb, bufb);
++        } else if (conv1.is_runnable()) {
++            conv1.compute(n_samples, bufb, bufb);
          }
-     } else { // Mix mode
-@@ -591,13 +617,13 @@ inline void Engine::processDsp(uint32_t n_samples, float* output, float* output1
-             double fSlow6 = 0.0010000000000000009 * double(IRmix);
-             for (uint32_t i0 = 0; i0 < n_samples; i0 = i0 + 1) {
-                 fRec6[0] = fSlow6 + 0.999 * fRec6[1];
--                output[i0] = bufa[i0] * (1.0 - fRec6[0]) + bufb[i0] * fRec6[0];
-+                output[i0] = bufa[i0] * (1.0 - fRec6[0]) + _bufb[i0] * fRec6[0];
-                 fRec6[1] = fRec6[0];
-             }
-         } else if (!_execute.load(std::memory_order_acquire) && conv.is_runnable()) {
-             memcpy(output, bufa, n_samples*sizeof(float));
-         } else if (!_execute.load(std::memory_order_acquire) && conv1.is_runnable()) {
--            memcpy(output, bufb, n_samples*sizeof(float));
-+            memcpy(output, _bufb, n_samples*sizeof(float));
+     }
+ 
+@@ -613,10 +624,11 @@
          }
-         // MasterOutGain
-         for (uint32_t i0 = 0; i0 < n_samples; i0 = i0 + 1) {
+     }
+ 
+-    // wait for parallel processed conv1 when needed
+-    if (!_execute.load(std::memory_order_acquire) && (conv1.is_runnable() ||
+-                                _neuralD.load(std::memory_order_acquire))) {
+-        if (!pro.processWait()) {
++    // Only copy completed work, even if the slot changed during processing.
++    if (dispatched) {
++        if (pro.processWait() && !pro.hasPendingCall()) {
++            memcpy(bufb, convBuffer, n_samples * sizeof(float));
++        } else {
+             XrunCounter += 1;
+             _notify_ui.store(true, std::memory_order_release);
+         }
+@@ -686,33 +698,34 @@
+ 
+ inline void Engine::process(uint32_t n_samples, float* output, float* output1) {
+     if(n_samples<1) return;
++    std::unique_lock<std::mutex> guard(bufferMutex, std::try_to_lock);
++    if (!guard) return;
+     if (buffersize < n_samples) {
+-        if (!_execute.exchange(true, std::memory_order_acq_rel)) {
+-            bufsize = n_samples;
+-            bufferIsInit.store(false, std::memory_order_release);
++        bufsize.store(n_samples, std::memory_order_release);
++        bufferIsInit.store(false, std::memory_order_release);
++        if (!xrworker.hasPendingCall() && !_execute.exchange(true, std::memory_order_acq_rel))
+             xrworker.runProcess();
+-        }
+         return;
+     }
+-    // process in buffered mode
++    // Never switch worker functions, reuse arrays or process the same slot
++    // while the preceding block is still in flight, even on a mode change.
++    if (par.hasPendingCall() && (!par.processWait() || par.hasPendingCall())) {
++        XrunCounter += 1;
++        _notify_ui.store(true, std::memory_order_release);
++        return;
++    }
+     if ((buffered > 1.0) && bufferIsInit.load(std::memory_order_acquire)) {
+-        // avoid buffer overflow on frame size change
+         par.setProcessor(0);
+-        // get the buffer from previous process
+-        if (!par.processWait()) {
+-            XrunCounter += 1;
+-            _notify_ui.store(true, std::memory_order_release);
+-        }
+         // copy incoming data to internal input buffer
+         memcpy(bufferinput0, output, n_samples*sizeof(float));
+ 
+-        bufsize = n_samples;
++        parFrames = n_samples;
+         // copy processed data from last circle to output
+-        memcpy(output, bufferoutput0, bufsize*sizeof(float));
+-        memcpy(output1, bufferoutput1, bufsize*sizeof(float));
++        memcpy(output, bufferoutput0, n_samples*sizeof(float));
++        memcpy(output1, bufferoutput1, n_samples*sizeof(float));
+         // copy internal input buffer to process buffer for next circle
+-        memcpy(bufferoutput0, bufferinput0, bufsize*sizeof(float));
+-        memcpy(bufferoutput1, bufferinput0, bufsize*sizeof(float));
++        memcpy(bufferoutput0, bufferinput0, n_samples*sizeof(float));
++        memcpy(bufferoutput1, bufferinput0, n_samples*sizeof(float));
+ 
+         // process data in background thread
+         if (par.getProcess()) par.runProcess();
+diff --git a/NeuralRack/engine/fftconvolver.h b/NeuralRack/engine/fftconvolver.h
+--- a/NeuralRack/engine/fftconvolver.h
++++ b/NeuralRack/engine/fftconvolver.h
+@@ -175,6 +175,8 @@
+             return 0;}
+ 
+     int cleanup () override {
++            // The FFT tail can still be running after processWait timed out.
++            pro.drain();
+             reset();
+             return 0;}
+ 
+@@ -182,7 +184,7 @@
+         : resamp(), ready(false), samplerate(0), pro() {
+             norm = 0;}
+ 
+-    ~DoubleThreadConvolver() { reset(); pro.stop();}
++    ~DoubleThreadConvolver() { pro.stop(); reset(); }
+ 
+ protected:
+     void startBackgroundProcessing() override;

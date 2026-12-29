@@ -1,26 +1,19 @@
 diff --git a/NeuralRack/gui/SizeGroup.h b/NeuralRack/gui/SizeGroup.h
 --- a/NeuralRack/gui/SizeGroup.h
 +++ b/NeuralRack/gui/SizeGroup.h
-@@ -194,33 +194,32 @@
+@@ -211,7 +211,7 @@
  static inline void vsg_beginDrag(VerticalSizeGroup* g,Widget_t* w,int my) {
      g->dragWidget = w;
      g->dragOffsetY = my;
 -    os_raise_widget(w);
-+    for (int i=0;i<g->entryCount;i++) {
-+        if (g->entries[i] == w) {
-+            g->oldIndex = i;
-+            break;
-+        }
-+    }
-+    g->newIndex = g->oldIndex;
++    g->newIndex = vsg_findDragIndex(g, w);
  }
  
--// while move the element
-+// while move the element — widget stays in place, highlight shows drop target
- static inline void vsg_dragMove(VerticalSizeGroup* g,int my) {
+ // while move the element
+@@ -219,22 +219,14 @@
      if (!g->dragWidget) return;
  
-     g->wmy = g->dragWidget->scale.init_y + my - g->dragOffsetY;
+     g->wmy = g->dragWidget->scale.init_y / g->dragWidget->scale.cscale_y  + my - g->dragOffsetY;
 -    os_move_window(g->parent->app->dpy,
 -                   g->dragWidget,
 -                   g->dragWidget->scale.init_x,
@@ -33,7 +26,7 @@ diff --git a/NeuralRack/gui/SizeGroup.h b/NeuralRack/gui/SizeGroup.h
 -            break;
 -        }
 -    }
- 
+-
 +    int prevIndex = g->newIndex;
      g->newIndex = vsg_findDropIndex(g);
  
@@ -45,35 +38,24 @@ diff --git a/NeuralRack/gui/SizeGroup.h b/NeuralRack/gui/SizeGroup.h
 +    }
  }
  
--// insert dropped element in size-group at new index
-+// insert dropped element in size-group at new index — instant placement
- static inline void vsg_endDrag(VerticalSizeGroup* g) {
-     if (!g->dragWidget) return;
- 
-@@ -235,10 +234,15 @@
+ // insert dropped element in size-group at new index
+@@ -252,10 +244,7 @@
          g->entries[g->newIndex] = w;
      }
  
 -    g->from = g->oldIndex<g->newIndex?g->oldIndex:g->newIndex;
 -    g->to   = g->oldIndex>g->newIndex?g->oldIndex+1:g->newIndex+1;
-+    Display* dpy = g->parent->app->dpy;
-+    int y = g->startY;
-+    for (int i=0;i<g->entryCount;i++) {
-+        Widget_t* w = g->entries[i];
-+        os_move_window(dpy,w,w->scale.init_x,y);
-+        w->scale.init_y = y;
-+        y += w->height + g->spacingY;
-+    }
- 
+-
 -    vsg_relayout(g);
++    vsg_reset(g);
      g->dragWidget = NULL;
      *g->glowY = -1;
      expose_widget(g->parent);
 diff --git a/NeuralRack/gui/widgets.cc b/NeuralRack/gui/widgets.cc
 --- a/NeuralRack/gui/widgets.cc
 +++ b/NeuralRack/gui/widgets.cc
-@@ -140,6 +140,20 @@
-     return dst;
+@@ -161,6 +161,20 @@
+     strcat(dst, tmp);
  }
  
 +// draw a highlight border on the current drop target during drag reorder
@@ -93,15 +75,15 @@ diff --git a/NeuralRack/gui/widgets.cc b/NeuralRack/gui/widgets.cc
  // draw the EQ and the Noise Gate window
  void draw_eq_window(void *w_, void* user_data) {
      Widget_t *w = (Widget_t*)w_;
-@@ -183,6 +197,7 @@
-     cairo_show_text(w->crb, w->label);
+@@ -206,6 +220,7 @@
+     cairo_fill (w->crb);
      widget_reset_scale(w);
  
 +    drawDropHighlight(w);
      cairo_pop_group_to_source (w->crb);
      cairo_paint (w->crb);
  }
-@@ -269,6 +284,7 @@
+@@ -297,6 +312,7 @@
   
      widget_reset_scale(w);
  
@@ -109,7 +91,7 @@ diff --git a/NeuralRack/gui/widgets.cc b/NeuralRack/gui/widgets.cc
      cairo_pop_group_to_source (w->crb);
      cairo_paint (w->crb);
  }
-@@ -365,6 +381,7 @@
+@@ -393,6 +409,7 @@
   
      widget_reset_scale(w);
  

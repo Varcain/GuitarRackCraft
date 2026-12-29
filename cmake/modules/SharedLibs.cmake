@@ -66,8 +66,9 @@ function(add_fftconvolver_library TARGET SOURCE_ROOT PLUGIN_DIR SNDFILE_INCLUDE 
         "${SOURCE_ROOT}/FFTConvolver" "${PLUGIN_DIR}" "${PLUGIN_DIR}/engine"
         "${PLUGIN_DIR}/zita-resampler-1.1.0" "${SNDFILE_INCLUDE}"
     )
+    set_target_properties(${TARGET} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     target_compile_options(${TARGET} PRIVATE
-        -fPIC -DANDROID -O3 -std=c++17 -funroll-loops -DNDEBUG -DUSE_ATOM -fvisibility=hidden
+        -fPIC -DANDROID -O3 -funroll-loops -DNDEBUG -DUSE_ATOM -fvisibility=hidden
         -Wno-sign-compare -Wno-reorder)
     add_dependencies(${TARGET} ${SNDFILE_TARGET})
 endfunction()

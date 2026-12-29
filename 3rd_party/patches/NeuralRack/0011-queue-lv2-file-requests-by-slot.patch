@@ -1,0 +1,298 @@
+diff --git a/NeuralRack/lv2/NeuralRack.cpp b/NeuralRack/lv2/NeuralRack.cpp
+--- a/NeuralRack/lv2/NeuralRack.cpp
++++ b/NeuralRack/lv2/NeuralRack.cpp
+@@ -79,9 +79,10 @@
+     uint32_t                     s_rate;
+     double                       s_time;
+     int                          processCounter;
+-    bool                         doit;
+-
+-    std::atomic<bool>            _restore;
++    // Keep host selections separate from the worker's mutable file paths.
++    // Bits 0/1 select models A/B and bits 2/3 select IR slots C/D.
++    std::string files[4] = {"None", "None", "None", "None"};
++    unsigned pending = 0;
+ 
+     // private functions
+     inline void check_messages(uint32_t n_samples);
+@@ -98,7 +99,7 @@
+                 const LV2_URID urid, int value);
+     inline LV2_Atom* write_set_file(LV2_Atom_Forge* forge,
+                     const LV2_URID xlv2_model, const char* filename);
+-    inline const LV2_Atom* read_set_file(const LV2_Atom_Object* obj);
++    inline bool read_set_file(const LV2_Atom_Object* obj);
+     inline void storeValue(LV2_State_Store_Function store, 
+             LV2_State_Handle handle,const LV2_URID urid, float value);
+     inline void storeFile(LV2_State_Store_Function store,
+@@ -159,6 +160,8 @@
+     _IRoutputGain1(0),
+     _normA(0),
+     _normB(0),
++    normA(0),
++    normB(0),
+     _bypass(0),
+     _eraseSlotA(0),
+     _eraseSlotB(0),
+@@ -203,8 +206,6 @@
+     engine.init(rate, rt_prio, rt_policy);
+ 
+     processCounter = 0;
+-    doit = false;
+-    _restore.store(false, std::memory_order_release);
+ }
+ 
+ // connect the Ports used by the plug-in class
+@@ -375,33 +376,24 @@
+ }
+ 
+ // read atom message with file path
+-inline const LV2_Atom* Xneuralrack::read_set_file(const LV2_Atom_Object* obj) {
+-    if (obj->body.otype != patch_Set) {
+-        return NULL;
+-    }
+-
+-    const LV2_Atom* property = NULL;
+-    lv2_atom_object_get(obj, patch_property, &property, 0);
+-
+-    if (property && (property->type == atom_URID)) {
+-        if (((LV2_Atom_URID*)property)->body == xlv2_model_file)
+-            engine._ab.store(1, std::memory_order_release);
+-        else if (((LV2_Atom_URID*)property)->body == xlv2_model_file1)
+-            engine._ab.store(2, std::memory_order_release);
+-        else if (((LV2_Atom_URID*)property)->body == xlv2_ir_file)
+-            engine._cd.store(1, std::memory_order_release);
+-        else if (((LV2_Atom_URID*)property)->body == xlv2_ir_file1)
+-            engine._cd.store(2, std::memory_order_release);
+-        else return NULL;
+-    }
+-
+-    const LV2_Atom* file_path = NULL;
+-    lv2_atom_object_get(obj, patch_value, &file_path, 0);
+-    if (!file_path || (file_path->type != atom_Path)) {
+-        return NULL;
+-    }
+-
+-    return file_path;
++inline bool Xneuralrack::read_set_file(const LV2_Atom_Object* obj) {
++    const LV2_Atom* property = nullptr;
++    const LV2_Atom* value = nullptr;
++    lv2_atom_object_get(obj, patch_property, &property, patch_value, &value, 0);
++    if (!property || property->type != atom_URID || property->size != sizeof(LV2_URID) ||
++        !value || value->type != atom_Path || !value->size) return false;
++
++    const LV2_URID key = ((const LV2_Atom_URID*)property)->body;
++    const LV2_URID keys[] = {xlv2_model_file, xlv2_model_file1, xlv2_ir_file, xlv2_ir_file1};
++    for (unsigned i = 0; i < 4; ++i) {
++        if (key == keys[i]) {
++            const char* path = (const char*)(value + 1);
++            files[i].assign(path, strnlen(path, value->size));
++            pending |= 1u << i;
++            return true;
++        }
++    }
++    return false;
+ }
+ 
+ // read all incoming atom messages
+@@ -418,28 +410,17 @@
+         if (lv2_atom_forge_is_object_type(&forge, ev->body.type)) {
+             const LV2_Atom_Object* obj = (LV2_Atom_Object*)&ev->body;
+             if (obj->body.otype == patch_Get) {
+-                if (engine.model_file != "None")
+-                    write_set_file(&forge, xlv2_model_file, engine.model_file.data());
+-                if (engine.model_file1 != "None")
+-                    write_set_file(&forge, xlv2_model_file1, engine.model_file1.data());
+-                if (engine.ir_file != "None")
+-                    write_set_file(&forge, xlv2_ir_file, engine.ir_file.data());
+-                if (engine.ir_file1 != "None")
+-                    write_set_file(&forge, xlv2_ir_file1, engine.ir_file1.data());
++                if (files[0] != "None")
++                    write_set_file(&forge, xlv2_model_file, files[0].data());
++                if (files[1] != "None")
++                    write_set_file(&forge, xlv2_model_file1, files[1].data());
++                if (files[2] != "None")
++                    write_set_file(&forge, xlv2_ir_file, files[2].data());
++                if (files[3] != "None")
++                    write_set_file(&forge, xlv2_ir_file1, files[3].data());
+                 write_set_eqpos(&forge, xlv2_eq_pos, engine.eqPos);
+            } else if (obj->body.otype == patch_Set) {
+-                const LV2_Atom* file_path = read_set_file(obj);
+-                if (file_path) {
+-                    if (engine._ab.load(std::memory_order_acquire) == 1)
+-                        engine.model_file = (const char*)(file_path+1);
+-                    else if (engine._ab.load(std::memory_order_acquire) == 2)
+-                        engine.model_file1 = (const char*)(file_path+1);
+-                    else if (engine._cd.load(std::memory_order_acquire) == 1)
+-                        engine.ir_file = (const char*)(file_path+1);
+-                    else if (engine._cd.load(std::memory_order_acquire) == 2)
+-                        engine.ir_file1 = (const char*)(file_path+1);
+-                    if (!doit) doit = true;
+-                } else {
++                if (!read_set_file(obj)) {
+                     const LV2_Atom* property = NULL;
+                     lv2_atom_object_get(obj, patch_property, &property, 0);
+ 
+@@ -482,68 +463,54 @@
+     engine.IRmix = *_IrMix;
+     engine.MasterOutGain = *_MasterOutGain;
+ 
+-    // check if a model or IR file is to be removed
+-    if ((*_eraseSlotA)) {
+-        engine._ab.fetch_add(1, std::memory_order_relaxed);
+-        engine.model_file = "None";
+-        if (!doit) doit = true;
+-        (*_eraseSlotA) = 0.0;
+-    } else if ((*_eraseSlotB)) {
+-        engine._ab.fetch_add(2, std::memory_order_relaxed);
+-        engine.model_file1 = "None";
+-        if (!doit) doit = true;
+-        (*_eraseSlotB) = 0.0;
+-    } else if ((*_eraseIr)) {
+-        engine._cd.fetch_add(1, std::memory_order_relaxed);
+-        engine.ir_file = "None";
+-        if (!doit) doit = true;
+-        (*_eraseIr) = 0.0;
+-    } else if ((*_eraseIr1)) {
+-        engine._cd.fetch_add(2, std::memory_order_relaxed);
+-        engine.ir_file1 = "None";
+-        if (!doit) doit = true;
+-        (*_eraseIr1) = 0.0;
+-    }
+-
+-    if (_restore.load(std::memory_order_acquire)) {
+-        if (!doit) doit = true;
+-        _restore.store(false, std::memory_order_release);
+-    }
+-    // check if normalisation is pressed for conv
+-    if (normA != static_cast<uint32_t>(*(_normA))) {
+-        normA = static_cast<uint32_t>(*(_normA));
+-        engine._cd.fetch_add(1, std::memory_order_relaxed);
++    float* erase[] = {_eraseSlotA, _eraseSlotB, _eraseIr, _eraseIr1};
++    for (unsigned i = 0; i < 4; ++i) {
++        if (*erase[i]) {
++            files[i] = "None";
++            pending |= 1u << i;
++            *erase[i] = 0.0f;
++        }
++    }
++    if (normA != static_cast<uint32_t>(*_normA)) {
++        normA = static_cast<uint32_t>(*_normA);
++        if (files[2] != "None") pending |= 4;
++    }
++    if (normB != static_cast<uint32_t>(*_normB)) {
++        normB = static_cast<uint32_t>(*_normB);
++        if (files[3] != "None") pending |= 8;
++    }
++
++    // The previous job can still be releasing clientCall after clearing
++    // _execute. Keep pending selections until the worker is fully idle.
++    if (engine.xrworker.hasPendingCall() || engine._execute.load(std::memory_order_acquire))
++        return;
++
++    std::string* paths[] = {&engine.model_file, &engine.model_file1, &engine.ir_file, &engine.ir_file1};
++    if (engine._notify_ui.load(std::memory_order_acquire)) {
++        // A failed load changes the path to None. Never overwrite newer requests.
++        for (unsigned i = 0; i < 4; ++i)
++            if (!(pending & (1u << i))) files[i] = *paths[i];
++    }
++    if (pending || !engine.bufferIsInit.load(std::memory_order_acquire)) {
++        engine._execute.store(true, std::memory_order_release);
++        for (unsigned i = 0; i < 4; ++i)
++            if (pending & (1u << i)) *paths[i] = files[i];
++        engine._ab.store(pending & 3, std::memory_order_release);
++        engine._cd.store(pending >> 2, std::memory_order_release);
+         engine.conv.set_normalisation(normA);
+-        if (engine.ir_file.compare("None") != 0) {
+-            if (!doit) doit = true;
+-        }
+-    }
+-    // check if normalisation is pressed for conv1
+-    if (normB != static_cast<uint32_t>(*(_normB))) {
+-        normB = static_cast<uint32_t>(*(_normB));
+-        engine._cd.fetch_add(2, std::memory_order_relaxed);
+         engine.conv1.set_normalisation(normB);
+-        if (engine.ir_file1.compare("None") != 0) {
+-            if (!doit) doit = true;
+-        }
+-    }
+-    // init buffer for background processing when needed
+-    if (!engine.bufferIsInit.load(std::memory_order_acquire)) {
+-        if (!doit) doit = true;
+-    }
+-    // run worker thread when needed
+-    if (doit && !engine._execute.exchange(true, std::memory_order_acq_rel)) {
++        pending = 0;
+         engine.xrworker.runProcess();
+-        doit = false;
+-    } 
++        return;
++    }
+     // notify UI on changed model files
+     if (engine._notify_ui.load(std::memory_order_acquire)) {
+         engine._notify_ui.store(false, std::memory_order_release);
+-        write_set_file(&forge, xlv2_model_file, engine.model_file.data());
+-        write_set_file(&forge, xlv2_model_file1, engine.model_file1.data());
+-
+-        write_set_file(&forge, xlv2_ir_file, engine.ir_file.data());
+-        write_set_file(&forge, xlv2_ir_file1, engine.ir_file1.data());
++        write_set_file(&forge, xlv2_model_file, files[0].data());
++        write_set_file(&forge, xlv2_model_file1, files[1].data());
++
++        write_set_file(&forge, xlv2_ir_file, files[2].data());
++        write_set_file(&forge, xlv2_ir_file1, files[3].data());
+         engine._ab.store(0, std::memory_order_release);
+         engine._cd.store(0, std::memory_order_release);
+         write_set_eqpos(&forge, xlv2_eq_pos, engine.eqPos);
+@@ -622,7 +589,8 @@
+     const void* name = retrieve(handle, urid, &size, &type, &fflags);
+     if (name) {
+         *file = (const char*)(name);
+-        return (!(*file).empty() && ((*file) != "None"));
++        if (file->empty()) *file = "None";
++        return true;
+     }
+     return false;
+ }
+@@ -636,10 +604,10 @@
+ 
+     Xneuralrack* self = static_cast<Xneuralrack*>(instance);
+ 
+-    self->storeFile(store, handle, self->xlv2_model_file, self->engine.model_file);
+-    self->storeFile(store, handle, self->xlv2_model_file1, self->engine.model_file1);
+-    self->storeFile(store, handle, self->xlv2_ir_file, self->engine.ir_file);
+-    self->storeFile(store, handle, self->xlv2_ir_file1, self->engine.ir_file1);
++    self->storeFile(store, handle, self->xlv2_model_file, self->files[0]);
++    self->storeFile(store, handle, self->xlv2_model_file1, self->files[1]);
++    self->storeFile(store, handle, self->xlv2_ir_file, self->files[2]);
++    self->storeFile(store, handle, self->xlv2_ir_file1, self->files[3]);
+     self->storeValue(store, handle, self->xlv2_eq_pos, self->engine.eqPos);
+ 
+     return LV2_STATE_SUCCESS;
+@@ -652,14 +620,11 @@
+ 
+     Xneuralrack* self = static_cast<Xneuralrack*>(instance);
+ 
+-    if (self->restoreFile(retrieve, handle, self->xlv2_model_file, &self->engine.model_file))
+-        self->engine._ab.fetch_add(1, std::memory_order_relaxed);
+-    if (self->restoreFile(retrieve, handle, self->xlv2_model_file1, &self->engine.model_file1))
+-        self->engine._ab.fetch_add(2, std::memory_order_relaxed);
+-    if (self->restoreFile(retrieve, handle, self->xlv2_ir_file, &self->engine.ir_file))
+-        self->engine._cd.fetch_add(1, std::memory_order_relaxed);
+-    if (self->restoreFile(retrieve, handle, self->xlv2_ir_file1, &self->engine.ir_file1))
+-        self->engine._cd.fetch_add(2, std::memory_order_relaxed);
++    const LV2_URID keys[] = {self->xlv2_model_file, self->xlv2_model_file1,
++                             self->xlv2_ir_file, self->xlv2_ir_file1};
++    for (unsigned i = 0; i < 4; ++i)
++        if (self->restoreFile(retrieve, handle, keys[i], &self->files[i]))
++            self->pending |= 1u << i;
+ 
+     float* value = NULL;
+     value = (float *)self->restoreValue(retrieve,handle, self->xlv2_eq_pos);
+@@ -671,7 +636,6 @@
+         }
+     }
+ 
+-    self-> _restore.store(true, std::memory_order_release);
+     return LV2_STATE_SUCCESS;
+ }
+ 

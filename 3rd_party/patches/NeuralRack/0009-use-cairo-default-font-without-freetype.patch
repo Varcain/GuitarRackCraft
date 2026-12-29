@@ -1,0 +1,43 @@
+diff --git a/libxputty/xputty/header/xftloader.h b/libxputty/xputty/header/xftloader.h
+index da0c72e..ccd38b0 100644
+--- a/libxputty/xputty/header/xftloader.h
++++ b/libxputty/xputty/header/xftloader.h
+@@ -24,6 +24,14 @@
+ #define XFTLOADER_H_
+ 
+ #include "xputty.h"
++#if !CAIRO_HAS_FT_FONT
++// The Android Cairo build uses its default font backend. The embedded
++// font resources are not linked, so do not expand their linker symbols.
++#define widget_set_font_from_ttf(w, data, len) ((void)0)
++#define surface_set_font_from_ttf(cr, data, len) \
++    cairo_select_font_face((cr), "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD)
++#define xftloader_cleanup() ((void)0)
++#else
+ #include <cairo-ft.h>
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
+@@ -82,4 +90,5 @@ void xftloader_cleanup(void);
+ }
+ #endif
+ 
++#endif // CAIRO_HAS_FT_FONT
+ #endif //XFTLOADER_H_
+diff --git a/libxputty/xputty/xftloader.c b/libxputty/xputty/xftloader.c
+index 06ced57..f18feae 100644
+--- a/libxputty/xputty/xftloader.c
++++ b/libxputty/xputty/xftloader.c
+@@ -20,6 +20,8 @@
+ 
+ #include "xftloader.h"
+ 
++#if CAIRO_HAS_FT_FONT
++
+ #define MAX_CACHED_FONTS 8
+ 
+ typedef struct {
+@@ -106,3 +108,4 @@ void xftloader_cleanup(void) {
+         ft_library = NULL;
+     }
+ }
++#endif

@@ -1,9 +1,8 @@
 diff --git a/libxputty/xputty/xwidget-linux.c b/libxputty/xputty/xwidget-linux.c
-index eb5fbf4..5fa6c4b 100644
 --- a/libxputty/xputty/xwidget-linux.c
 +++ b/libxputty/xputty/xwidget-linux.c
-@@ -978,6 +978,17 @@ void os_run_embedded(Xputty *main) {
-
+@@ -1001,6 +1001,17 @@
+ 
      while (XPending(main->dpy) > 0) {
          XNextEvent(main->dpy, &xev);
 +        // Coalesce consecutive MotionNotify events for the same window —

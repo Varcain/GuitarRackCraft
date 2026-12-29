@@ -26,24 +26,31 @@ set(_nr_assets    "${ASSETS_DIR}/Neuralrack.lv2")
 set(_nr_xputty    "${_nr_src}/libxputty/xputty")
 set(_nr_na_dir    "${_nr_src}/NeuralAudio/NeuralAudio")
 set(_nr_dep_dir   "${_nr_src}/NeuralAudio/deps")
+set(_nr_core      "${_nr_dep_dir}/NeuralAmpModelerCore")
 
 # ─── Phase 1: Copy TTL ──────────────────────────────────────────────────────
 lv2_stage_bundle("${_nr_assets}" TTL_DIR "${_nr_plugin}/lv2" TTLS NeuralRack.ttl)
 
-# ─── Phase 2a: libneuralaudio.a ──────────────────────────────────────────────
-add_library(neuralaudio STATIC
+# ─── Phase 2a: NeuralAudio      ──────────────────────────────────────────────
+# Link every NAM translation unit so the static model registrars run.
+file(GLOB _nr_core_sources CONFIGURE_DEPENDS
+    "${_nr_core}/NAM/*.cpp" "${_nr_core}/NAM/wavenet/*.cpp")
+add_library(neuralaudio OBJECT
+    ${_nr_core_sources}
     "${_nr_na_dir}/NeuralModel.cpp"
     "${_nr_na_dir}/RTNeuralLoader.cpp"
     "${_nr_dep_dir}/RTNeural/RTNeural/RTNeural.cpp"
 )
-target_include_directories(neuralaudio PRIVATE
+target_include_directories(neuralaudio PUBLIC
+    "${_nr_src}/NeuralAudio" "${_nr_core}"
     "${_nr_na_dir}" "${_nr_dep_dir}/RTNeural/" "${_nr_plugin}"
     "${_nr_dep_dir}/math_approx/include/" "${_nr_dep_dir}"
-    "${_nr_dep_dir}/NeuralAmpModelerCore/Dependencies/nlohmann/"
-    "${_nr_dep_dir}/NeuralAmpModelerCore/Dependencies/eigen"
+    "${_nr_core}/Dependencies/nlohmann/"
+    "${_nr_core}/Dependencies/eigen"
 )
+target_compile_definitions(neuralaudio PRIVATE BUILD_NAMCORE NAM_ENABLE_A2_FAST)
 target_compile_options(neuralaudio PRIVATE
-    -fPIC -DANDROID -O3 -std=c++17 -funroll-loops -DNDEBUG -DWAVENET_FRAMES=128
+    -fPIC -DANDROID -O3 -std=c++17 -funroll-loops -DNDEBUG -DWAVENET_MAX_NUM_FRAMES=128
     -DRTNEURAL_DEFAULT_ALIGNMENT=32 -DRTNEURAL_USE_EIGEN=1 -DRTNEURAL_NAMESPACE=RTNeural
     -DDSP_SAMPLE_FLOAT -DNAM_SAMPLE_FLOAT -Dneural_amp_modeler_EXPORTS
     -Wno-sign-compare -Wno-reorder -Wno-infinite-recursion -Wno-unused-private-field
@@ -63,16 +70,17 @@ add_library(neuralrack_dsp SHARED
     "${_nr_plugin}/lv2/NeuralRack.cpp"
     "${_nr_plugin}/engine/NeuralModelLoader.cpp"
 )
+# Both targets embed ParallelThread. Use its atomic wait/notify implementation
+# so dispatch and shutdown cannot lose a wake-up between checking and waiting.
+set_target_properties(neuralrack_dsp fftconvolver PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(neuralrack_dsp PRIVATE
     "${_nr_lv2_compat}" "${LV2_INCLUDE}" "${_nr_plugin}" "${_nr_plugin}/engine" "${_nr_plugin}/lv2"
     "${_nr_plugin}/zita-resampler-1.1.0" "${_nr_src}/FFTConvolver"
-    "${_nr_na_dir}" "${_nr_dep_dir}/RTNeural/" "${_nr_dep_dir}/math_approx/include/"
-    "${_nr_dep_dir}" "${_nr_dep_dir}/NeuralAmpModelerCore/Dependencies/nlohmann/"
-    "${_nr_dep_dir}/NeuralAmpModelerCore/Dependencies/eigen"
     "${SNDFILE_PREFIX}/include"
 )
 target_compile_options(neuralrack_dsp PRIVATE
-    -fPIC -DANDROID -O3 -std=c++17 -funroll-loops -DNDEBUG -DUSE_ATOM -DWAVENET_FRAMES=128
+    -fPIC -DANDROID -O3 -funroll-loops -DNDEBUG -DUSE_ATOM -DWAVENET_MAX_NUM_FRAMES=128
     -DRTNEURAL_DEFAULT_ALIGNMENT=32 -DRTNEURAL_USE_EIGEN=1 -DRTNEURAL_NAMESPACE=RTNeural
     -DDSP_SAMPLE_FLOAT -DNAM_SAMPLE_FLOAT -Dneural_amp_modeler_EXPORTS
     -fvisibility=hidden -fdata-sections)

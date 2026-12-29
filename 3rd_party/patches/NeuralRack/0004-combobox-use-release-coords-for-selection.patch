@@ -1,8 +1,7 @@
 diff --git a/libxputty/xputty/widgets/xcombobox_private.c b/libxputty/xputty/widgets/xcombobox_private.c
-index a8e4682..42b972c 100644
 --- a/libxputty/xputty/widgets/xcombobox_private.c
 +++ b/libxputty/xputty/widgets/xcombobox_private.c
-@@ -294,8 +294,11 @@ void _combobox_entry_released(void *w_, void* button_, void* user_data) {
+@@ -296,8 +296,11 @@
                  comboboxlist->prelight_item = prelight_item;
              }
          } else if(xbutton->button == Button1) {

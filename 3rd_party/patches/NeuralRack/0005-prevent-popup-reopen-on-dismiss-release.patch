@@ -1,8 +1,7 @@
 diff --git a/libxputty/xputty/header/xputty.h b/libxputty/xputty/header/xputty.h
-index 5f9efa9..20423f9 100644
 --- a/libxputty/xputty/header/xputty.h
 +++ b/libxputty/xputty/header/xputty.h
-@@ -263,6 +263,8 @@ struct Xputty{
+@@ -267,6 +267,8 @@
      bool run;
  /** bool to indicate if button is pressed on grab window */
      bool is_grab;
@@ -12,22 +11,20 @@ index 5f9efa9..20423f9 100644
      float hdpi;
  #ifdef _OS_UNIX_
 diff --git a/libxputty/xputty/xputty.c b/libxputty/xputty/xputty.c
-index 2a79f11..a6fc816 100644
 --- a/libxputty/xputty/xputty.c
 +++ b/libxputty/xputty/xputty.c
-@@ -48,6 +48,7 @@ void main_init(Xputty *main) {
+@@ -48,6 +48,7 @@
      main->submenu = NULL;
      main->run = true;
      main->is_grab = false;
 +    main->dismiss_consume_release = false;
- #if defined(PAWPAW)
-     main->small_font = 11 * main->hdpi;
-     main->normal_font = 13 * main->hdpi;
+     main->small_font = 12 * main->hdpi;
+     main->normal_font = 14 * main->hdpi;
+     main->big_font = 18 * main->hdpi;
 diff --git a/libxputty/xputty/xwidget-linux.c b/libxputty/xputty/xwidget-linux.c
-index 0bd1a17..8ae5aee 100644
 --- a/libxputty/xputty/xwidget-linux.c
 +++ b/libxputty/xputty/xwidget-linux.c
-@@ -265,6 +265,10 @@ void os_widget_event_loop(void *w_, void* event, Xputty *main, void* user_data)
+@@ -274,6 +274,10 @@
              XButtonEvent *xbutton = &xev->xbutton;
              _check_grab(wid, xbutton, main);
              _check_submenu(wid, xbutton, main);
@@ -38,7 +35,7 @@ index 0bd1a17..8ae5aee 100644
              if (wid->state == 4) break;
              if (xbutton->button == Button1) {
                  if ((wid->flags & IS_POPUP) == 0) {
-@@ -1037,6 +1041,7 @@ void os_run_embedded(Xputty *main) {
+@@ -1048,6 +1052,7 @@
                      XUngrabPointer(main->dpy,CurrentTime);
                      widget_hide(main->hold_grab);
                      main->hold_grab = NULL;

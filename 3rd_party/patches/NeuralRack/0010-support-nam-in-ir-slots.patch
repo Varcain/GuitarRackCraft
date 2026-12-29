@@ -1,0 +1,87 @@
+diff --git a/NeuralRack/engine/engine.h b/NeuralRack/engine/engine.h
+--- a/NeuralRack/engine/engine.h
++++ b/NeuralRack/engine/engine.h
+@@ -16,6 +16,7 @@
+ #include <cmath>
+ #include <iostream>
+ #include <cstring>
++#include <strings.h>
+ #include <thread>
+ #include <unistd.h>
+ 
+@@ -355,7 +356,7 @@
+ 
+ bool Engine::endsWith(const std::string& str, const std::string& suffix) {
+     if (str.size() < suffix.size()) return false;
+-    return str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
++    return strcasecmp(str.c_str() + str.size() - suffix.size(), suffix.c_str()) == 0;
+ }
+ 
+ inline void Engine::setIRFile(ConvolverSelector *co, std::string *file) {
+@@ -369,12 +370,16 @@
+     co->cleanup();
+     co->set_samplerate(s_rate);
+     co->set_buffersize(bufsize);
+-    if (endsWith(*file, "nam")) {
++    if (endsWith(*file, ".nam")) {
+         if (co == &conv) setModel(&slotC, file, &_neuralC);
+         else if (co == &conv1) setModel(&slotD, file, &_neuralD);
+     } else {
+-        if (co == &conv) _neuralC.store(false, std::memory_order_release);
+-        else if (co == &conv1) _neuralD.store(false, std::memory_order_release);
++        // Release the previous NAM and clear its cached path so reselecting
++        // the same model after a WAV or erase loads it again.
++        if (co == &conv && _neuralC.exchange(false, std::memory_order_acq_rel))
++            slotC.unloadModel();
++        if (co == &conv1 && _neuralD.exchange(false, std::memory_order_acq_rel))
++            slotD.unloadModel();
+         if (*file != "None") {
+             co->configure(*file, 1.0, 0, 0, 0, 0, 0);
+             while (!co->checkstate());
+diff --git a/NeuralRack/lv2/lv2_plugin.cc b/NeuralRack/lv2/lv2_plugin.cc
+--- a/NeuralRack/lv2/lv2_plugin.cc
++++ b/NeuralRack/lv2/lv2_plugin.cc
+@@ -20,6 +20,7 @@
+ 
+ 
+ #include "lv2_plugin.h"
++#include <strings.h>
+ 
+ /*---------------------------------------------------------------------
+ -----------------------------------------------------------------------    
+@@ -92,8 +93,7 @@
+ int ends_with(const char* name, const char* extension) {
+     const char* ldot = strrchr(name, '.');
+     if (ldot != NULL) {
+-        size_t length = strlen(extension);
+-        return strncmp(ldot + 1, extension, length) == 0;
++        return strcasecmp(ldot + 1, extension) == 0;
+     }
+     return 0;
+ }
+@@ -101,7 +101,7 @@
+ void sendFileName(X11_UI *ui, ModelPicker* m) {
+     if ((strcmp(m->filename, "None") == 0) || ends_with(m->filename, "nam") ||
+             ends_with(m->filename, "json") || ends_with(m->filename, "aidax") ||
+-            ends_with(m->filename, "wav") || ends_with(m->filename, "WAV")) {
++            ends_with(m->filename, "wav")) {
+ 
+         LV2_URID urid = ui->itf.uris.atom_Object;
+         int model = m->model;
+diff --git a/libxputty/xputty/xfilepicker.c b/libxputty/xputty/xfilepicker.c
+--- a/libxputty/xputty/xfilepicker.c
++++ b/libxputty/xputty/xfilepicker.c
+@@ -57,10 +57,12 @@
+         return true;
+     } else {
+         if(strstr(filepicker->filter,".")) {
++            const char *extension = strrchr(file, '.');
++            if (!extension) return false;
+             char *ms =strdup(filepicker->filter);
+             char * p = strtok (ms, "|");
+             while (p) {
+-               if (strstr(file, p)) {
++                if (strcasecmp(extension, p) == 0) {
+                     free(ms);
+                     return true;
+                 }
