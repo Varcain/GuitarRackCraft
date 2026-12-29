@@ -190,6 +190,7 @@ EXTERNALS = [
     ("Neuralrack",         ["NeuralRack/NeuralRack/lv2", "NeuralRack"]),
     ("doubletracker",      ["doubletracker.lv2"]),
     ("racktifier",         ["Racktifier.lv2/lv2", "Racktifier.lv2"]),
+    ("california_modern",  ["california-modern.lv2"]),
     ("PreAmps",            ["ModularAmpToolKit.lv2/PreAmps"]),
     ("PowerAmps",          ["ModularAmpToolKit.lv2/PowerAmps"]),
     ("PreAmpImpulses",     ["ModularAmpToolKit.lv2/PreAmpImpulses"]),

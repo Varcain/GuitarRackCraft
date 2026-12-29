@@ -11,5 +11,6 @@
 !screenshot-*.png
 !thumbnail-*.png
 
-# Racktifier ships its own thumbnail, copied from the upstream submodule.
+# These thumbnails are copied from upstream submodules.
 /racktifier.lv2/modgui/thumbnail-racktifier.png
+/california_modern.lv2/modgui/thumbnail-california_modern.png

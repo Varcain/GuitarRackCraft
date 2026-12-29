@@ -161,3 +161,6 @@
 [submodule "3rd_party/Racktifier.lv2"]
 	path = 3rd_party/Racktifier.lv2
 	url = https://github.com/Varcain/Racktifier.lv2
+[submodule "3rd_party/california-modern.lv2"]
+	path = 3rd_party/california-modern.lv2
+	url = https://github.com/Varcain/california-modern.lv2
