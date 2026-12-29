@@ -11,6 +11,20 @@
 !screenshot-*.png
 !thumbnail-*.png
 
-# These thumbnails are copied from upstream submodules.
+# These images are copied from upstream submodules.
 /racktifier.lv2/modgui/thumbnail-racktifier.png
 /california_modern.lv2/modgui/thumbnail-california_modern.png
+/GxPlugins.lv2/gx_mxrdist.lv2/modgui/screenshot-gxmxrdist.png
+/GxPlugins.lv2/gx_mxrdist.lv2/modgui/thumbnail-gxmxrdist.png
+/GxPlugins.lv2/gx_w20.lv2/modgui/screenshot-gxw20.png
+/GxPlugins.lv2/gx_w20.lv2/modgui/thumbnail-gxw20.png
+/GxPlugins.lv2/gxmetal_amp.lv2/modgui/screenshot-gxmetalamp.png
+/GxPlugins.lv2/gxmetal_amp.lv2/modgui/thumbnail-gxmetalamp.png
+/GxPlugins.lv2/gxmetal_head.lv2/modgui/screenshot-gxmetalhead.png
+/GxPlugins.lv2/gxmetal_head.lv2/modgui/thumbnail-gxmetalhead.png
+
+# GeneratePluginMetadata.cmake also copies the screenshots to each bundle root.
+/GxPlugins.lv2/gx_mxrdist.lv2/screenshot-gxmxrdist.png
+/GxPlugins.lv2/gx_w20.lv2/screenshot-gxw20.png
+/GxPlugins.lv2/gxmetal_amp.lv2/screenshot-gxmetalamp.png
+/GxPlugins.lv2/gxmetal_head.lv2/screenshot-gxmetalhead.png
