@@ -1659,27 +1659,24 @@ fun PluginCard(
                     if (uri != null) {
                         scope.launch(Dispatchers.IO) {
                             val pickerConfig = getX11FilePickerConfig(req.second)
+                            val isNeuralRackIr = isNeuralRackIrSlot(req.second)
                             val fileName = resolvePickedFileName(
                                 context,
                                 uri,
                                 "model",
-                                pickerConfig.extensions + "zip"
+                                // Require an explicit WAV extension instead of inferring it.
+                                if (isNeuralRackIr) emptySet() else pickerConfig.extensions + "zip"
                             )
                             val extension = fileName.substringAfterLast('.', "").lowercase()
-                            if (isNeuralRackIrSlot(req.second) && extension !in pickerConfig.extensions) {
+                            if (isNeuralRackIr && extension !in pickerConfig.extensions) {
                                 withContext(Dispatchers.Main) {
                                     android.widget.Toast.makeText(
-                                        context, "Choose a WAV or NAM file", android.widget.Toast.LENGTH_SHORT
+                                        context, "Choose a WAV file", android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 }
                                 return@launch
                             }
-                            val storageDir = if (isNeuralRackIrSlot(req.second) && extension == "nam") {
-                                "neural_models"
-                            } else {
-                                pickerConfig.storageDirs.first()
-                            }
-                            val destDir = java.io.File(context.filesDir, storageDir)
+                            val destDir = java.io.File(context.filesDir, pickerConfig.storageDirs.first())
                             destDir.mkdirs()
                             val destFile = java.io.File(destDir, fileName)
                             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -1725,7 +1722,12 @@ fun PluginCard(
                         },
                         onBrowseFiles = {
                             showX11FilePicker = false
-                            x11FilePicker.launch(arrayOf("*/*"))
+                            val mimeTypes = if (isNeuralRackIrSlot(req.second)) {
+                                arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")
+                            } else {
+                                arrayOf("*/*")
+                            }
+                            x11FilePicker.launch(mimeTypes)
                         },
                         onNavigateToTone3000 = onNavigateToTone3000,
                         onDismiss = {
@@ -2451,7 +2453,7 @@ private fun getModelPluginConfig(pluginId: String): ModelPluginConfig? = when {
     else -> null
 }
 
-private data class X11FilePickerConfig(
+internal data class X11FilePickerConfig(
     val title: String,
     val storageDirs: List<String>,
     val extensions: Set<String>,
@@ -2478,18 +2480,12 @@ private data class VstWineFilePickerRequest(
 private fun isNeuralRackIrSlot(propertyUri: String): Boolean =
     propertyUri == "urn:brummer:neuralrack#irfile" || propertyUri == "urn:brummer:neuralrack#irfile1"
 
-private fun getX11FilePickerConfig(propertyUri: String): X11FilePickerConfig = when {
+internal fun getX11FilePickerConfig(propertyUri: String): X11FilePickerConfig = when {
     propertyUri.endsWith("#json") || propertyUri.contains("rt-neural-generic#json") -> X11FilePickerConfig(
         title = "Select AIDA-X Model",
         storageDirs = listOf("aidax_models"),
         extensions = setOf("json", "aidax", "aidadspmodel"),
         builtInItems = listOf("Default: California Clean" to "default")
-    )
-    isNeuralRackIrSlot(propertyUri) -> X11FilePickerConfig(
-        title = "Select Impulse Response or NAM Model",
-        storageDirs = listOf("ir_models", "neural_models"),
-        extensions = setOf("wav", "nam"),
-        builtInItems = emptyList()
     )
     propertyUri.endsWith("#cabinet") || propertyUri.contains("irfile") -> X11FilePickerConfig(
         title = "Select Impulse Response",
