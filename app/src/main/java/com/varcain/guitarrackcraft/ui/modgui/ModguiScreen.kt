@@ -699,6 +699,20 @@ private fun buildAssetLoader(
                         .mod-pedal .mod-light::after { content: ''; width: 14px; height: 14px; border-radius: 50%; display: block; }
                         .mod-pedal .mod-light.on::after  { background: radial-gradient(circle at 35% 35%, #ff6060, #cc0000); box-shadow: 0 0 6px 2px rgba(200,0,0,0.7); }
                         .mod-pedal .mod-light.off::after { background: radial-gradient(circle at 35% 35%, #552222, #331111); }
+                        /* Lift Amp X titles clear of the pointer without moving the knob strip. */
+                        .mod-rack-model-001 .mod-chicken-head { margin-top: -6px; padding-top: 6px; }
+                        .mod-rack-model-001 .mod-chicken-head .mod-chicken-head-title {
+                            z-index: 2; pointer-events: none; text-shadow: 0 1px 2px black;
+                        }
+                        /* Keep the selector and its open list inside NAM's fixed 560 x 268 panel. */
+                        .mod-pedal-nam .group2 {
+                            position: absolute; display: block; top: auto; bottom: 25px; width: 409px; z-index: 31;
+                        }
+                        .mod-pedal-nam .group2 .mod-enumerated-group { display: block; }
+                        .mod-pedal-nam .mod-enumerated .mod-enumerated-list {
+                            bottom: 100%; max-height: 200px; touch-action: pan-y; overscroll-behavior: contain;
+                        }
+                        .mod-pedal-nam .mod-enumerated-list > div { overflow-wrap: anywhere; }
                         /* The NAM bypass stylesheet reverses the switch images for an enabled effect. */
                         .mod-pedal-nam .nam-quality.on { background-image: url(/resources/bypass_on.png); }
                         .mod-pedal-nam .nam-quality.off { background-image: url(/resources/bypass_off.png); }

@@ -1,0 +1,36 @@
+diff --git a/trunk/src/LV2/gx_mxrdist.lv2/modgui/icon-gxmxrdist.html b/trunk/src/LV2/gx_mxrdist.lv2/modgui/icon-gxmxrdist.html
+--- a/trunk/src/LV2/gx_mxrdist.lv2/modgui/icon-gxmxrdist.html
++++ b/trunk/src/LV2/gx_mxrdist.lv2/modgui/icon-gxmxrdist.html
+@@ -1,4 +1,4 @@
+-<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-2-knobs mod-boxy75 mod-{{color}} {{color}}">
++<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-two-knobs mod-boxy75 mod-{{color}} {{color}}">
+     <div mod-role="drag-handle" class="mod-drag-handle"></div>
+     <div class="mod-plugin-brand"><h1>{{brand}}</h1></div>
+     <div class="mod-plugin-name"><h1>{{label}}</h1></div>
+diff --git a/trunk/src/LV2/gx_w20.lv2/modgui/icon-gxw20.html b/trunk/src/LV2/gx_w20.lv2/modgui/icon-gxw20.html
+--- a/trunk/src/LV2/gx_w20.lv2/modgui/icon-gxw20.html
++++ b/trunk/src/LV2/gx_w20.lv2/modgui/icon-gxw20.html
+@@ -1,4 +1,4 @@
+-<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-2-knobs mod-boxy75 mod-{{color}} {{color}}">
++<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-two-knobs mod-boxy75 mod-{{color}} {{color}}">
+     <div mod-role="drag-handle" class="mod-drag-handle"></div>
+     <div class="mod-plugin-brand"><h1>{{brand}}</h1></div>
+     <div class="mod-plugin-name"><h1>{{label}}</h1></div>
+diff --git a/trunk/src/LV2/gxmetal_amp.lv2/modgui/icon-gxmetalamp.html b/trunk/src/LV2/gxmetal_amp.lv2/modgui/icon-gxmetalamp.html
+--- a/trunk/src/LV2/gxmetal_amp.lv2/modgui/icon-gxmetalamp.html
++++ b/trunk/src/LV2/gxmetal_amp.lv2/modgui/icon-gxmetalamp.html
+@@ -1,4 +1,4 @@
+-<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-4-knobs mod-boxy75 mod-{{color}} {{color}}">
++<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-four-knobs mod-boxy75 mod-{{color}} {{color}}">
+     <div mod-role="drag-handle" class="mod-drag-handle"></div>
+     <div class="mod-plugin-brand"><h1>{{brand}}</h1></div>
+     <div class="mod-plugin-name"><h1>{{label}}</h1></div>
+diff --git a/trunk/src/LV2/gxmetal_head.lv2/modgui/icon-gxmetalhead.html b/trunk/src/LV2/gxmetal_head.lv2/modgui/icon-gxmetalhead.html
+--- a/trunk/src/LV2/gxmetal_head.lv2/modgui/icon-gxmetalhead.html
++++ b/trunk/src/LV2/gxmetal_head.lv2/modgui/icon-gxmetalhead.html
+@@ -1,4 +1,4 @@
+-<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-4-knobs mod-boxy75 mod-{{color}} {{color}}">
++<div class="mod-pedal mod-pedal-boxy{{{cns}}} mod-four-knobs mod-boxy75 mod-{{color}} {{color}}">
+     <div mod-role="drag-handle" class="mod-drag-handle"></div>
+     <div class="mod-plugin-brand"><h1>{{brand}}</h1></div>
+     <div class="mod-plugin-name"><h1>{{label}}</h1></div>

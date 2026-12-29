@@ -219,11 +219,10 @@
         if (typeof window._modRefreshBypass === 'function') window._modRefreshBypass();
     };
 
-    // Standalone NAM uses the footswitch for quality instead of bypass.
-    var footswitchPort = null;
-    ports.forEach(function(p) {
-        if (p.toggle || p.namQuality) footswitchPort = p;
-    });
+    // The bridge exposes symbols but not lv2:designation. These bundled ports
+    // are lv2:enabled. Other toggles (Bright, High Gain, etc.) are independent.
+    var footswitchPort = ports.find(function(p) { return p.namQuality; }) ||
+        portMap.BYPASS || portMap.Bypass || portMap.enabled || portMap.Power_8;
     document.querySelectorAll('[mod-role="bypass"]').forEach(function(el) {
         var port = footswitchPort;
         if (port && port.namQuality) el.classList.add('nam-quality');
@@ -234,8 +233,6 @@
             return port.namQuality ? value >= 0.5 : value > 0.5;
         }
         var enabled = isEnabled();
-        el.style.cursor = 'pointer';
-        el.style.touchAction = 'none';
         var lights = document.querySelectorAll('[mod-role="bypass-light"]');
         function updateBypassVisual() {
             el.classList.toggle('on', enabled);
@@ -246,21 +243,25 @@
             });
         }
         updateBypassVisual();
+        if (!port) {
+            // No host bypass API. Keep the pedal artwork static.
+            el.style.cursor = 'default';
+            el.setAttribute('aria-disabled', 'true');
+            return;
+        }
+        el.style.cursor = 'pointer';
+        el.style.touchAction = 'none';
         el.addEventListener('click', function() {
             enabled = !enabled;
             updateBypassVisual();
-            if (port) {
-                var offValue = port.namQuality ? 0.25 : port.min;
-                AndroidHost.setParameter(port.symbol, enabled ? port.max : offValue);
-            }
+            var offValue = port.namQuality ? 0.25 : port.min;
+            AndroidHost.setParameter(port.symbol, enabled ? port.max : offValue);
         });
         window._modRefreshBypass = function() {
-            if (port) {
-                var newEnabled = isEnabled();
-                if (newEnabled !== enabled) {
-                    enabled = newEnabled;
-                    updateBypassVisual();
-                }
+            var newEnabled = isEnabled();
+            if (newEnabled !== enabled) {
+                enabled = newEnabled;
+                updateBypassVisual();
             }
         };
     });
@@ -286,6 +287,9 @@
             var bgPos = cs.backgroundPosition || '0px 0px';
             var yPos = bgPos.split(/\s+/)[1] || '0px';
             el.style.backgroundPosition = (isOn ? -w : 0) + 'px ' + yPos;
+        } else if (el.classList.contains('mod-knob-image')) {
+            // Studio Preamp's Bright switches use the same strip as the tone knobs.
+            el.style.backgroundPosition = isOn ? '100% center' : '0% center';
         }
         // For elements using on/off CSS classes (mod-switch-image, flipsw, etc.)
         el.classList.toggle('on', isOn);
