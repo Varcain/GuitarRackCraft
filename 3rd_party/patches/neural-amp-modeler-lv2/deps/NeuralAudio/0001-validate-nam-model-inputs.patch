@@ -1,0 +1,77 @@
+Backport the unsupported submodel guard from NeuralAudio bea63c444e675fb75e3188c9153a3a0cc8d13f75.
+Keep ownership until loading succeeds so a rejected composite frees its earlier submodels.
+Validate the submodel array and read each threshold before allocating its model.
+Reject invalid sample rates before converting to the integer divisor used for oversampling.
+
+diff --git a/NeuralAudio/CompositeModel.h b/NeuralAudio/CompositeModel.h
+index 001fa8d..b93b172 100644
+--- a/NeuralAudio/CompositeModel.h
++++ b/NeuralAudio/CompositeModel.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <stdexcept>
+ #include <vector>
+ #include "NeuralModel.h"
+ #include "NeuralModelImpl.h"
+@@ -142,11 +143,18 @@ namespace NeuralAudio
+ 
+ 				auto& subModels = config.at("submodels");
+ 
++				if (!subModels.is_array() || subModels.empty())
++					throw std::runtime_error("Composite model has no submodels");
++
+ 				for (auto& submodelJson : subModels)
+ 				{
++					const float maxValue = submodelJson.at("max_value").get<float>();
+ 					NeuralModelImpl* submodel = dynamic_cast<NeuralModelImpl*>(loader->CreateFromJson(submodelJson.at("model"), ".nam", false));
+ 
+-					AddModel(submodelJson.at("max_value"), submodel);
++					if (submodel == nullptr)
++						throw std::runtime_error("Composite model contains an unsupported model");
++
++					AddModel(maxValue, submodel);
+ 				}
+ 
+ 				// Don't call SetMaxAudioBufferSize because it has already been done by individual models
+diff --git a/NeuralAudio/NeuralModel.cpp b/NeuralAudio/NeuralModel.cpp
+index de7f0c4..098283b 100644
+--- a/NeuralAudio/NeuralModel.cpp
++++ b/NeuralAudio/NeuralModel.cpp
+@@ -1,5 +1,7 @@
+ #include <algorithm>
++#include <limits>
+ #include <list>
++#include <stdexcept>
+ #include <fstream>
+ #include "NeuralModel.h"
+ #ifdef BUILD_NAMCORE
+@@ -115,7 +117,11 @@ namespace NeuralAudio
+ 
+ 		if (modelJson.contains("sample_rate") && modelJson.at("sample_rate").is_number())
+ 		{
+-			modelSampleRate = (int)modelJson.at("sample_rate").get<float>();
++			const double rate = modelJson.at("sample_rate").get<double>();
++			if (!(rate >= 1 && rate <= std::numeric_limits<int>::max()))
++				throw std::runtime_error("Invalid NAM sample rate");
++
++			modelSampleRate = static_cast<int>(rate);
+ 		}
+ 
+ 		if (modelSampleRate == externalSampleRate)
+@@ -440,12 +446,12 @@ namespace NeuralAudio
+ 
+ 			if (arch == "SlimmableContainer")	// Packed A2 multi-model file 
+ 			{
+-				ScalableCompositeModel* model = new ScalableCompositeModel;
++				auto model = std::make_unique<ScalableCompositeModel>();
+ 
+ 				model->SetModelLoader(this);
+ 				model->LoadFromJson(modelJson);
+ 
+-				newModel = model;
++				newModel = model.release();
+ 			}
+ 			else if (arch == "Sequential")	// A chain of models, each loaded according to its own architecture
+ 			{
